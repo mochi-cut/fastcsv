@@ -1,0 +1,11 @@
+# cargo-release: `cargo release <patch|minor|major>` shows the plan; add `--execute` to run it.
+# It bumps the shared workspace version, updates Cargo.lock, commits, tags vX.Y.Z, and pushes main and
+# the tag together. The tag push starts .github/workflows/release.yml, which waits for CI on that
+# commit and then publishes the GitHub Release. Nothing goes to crates.io (`publish = false`).
+allow-branch = ["main"]
+shared-version = true
+consolidate-commits = true
+pre-release-commit-message = "Release v{{version}}"
+tag-name = "v{{version}}"
+tag-message = "Fast CSV v{{version}}"
+publish = false

@@ -3,6 +3,7 @@ name = "fastcsv"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish.workspace = true
 description = "Fast GPU-accelerated native CSV and TSV editor"
 homepage = "https://github.com/mochi-cut/fastcsv"
 repository = "https://github.com/mochi-cut/fastcsv"

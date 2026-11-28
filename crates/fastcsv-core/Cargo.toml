@@ -3,6 +3,7 @@ name = "fastcsv-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish.workspace = true
 description = "UI-independent CSV document model for indexing, editing, undo/redo, and minimal-diff saving"
 
 [dependencies]
