@@ -13,9 +13,14 @@ on:
       - 'assets/screenshots/**'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # A newer push to a PR makes its older run pointless, but every commit on main keeps its own result:
+  # the release workflow ships a tag only after the CI run for that exact commit succeeded.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always

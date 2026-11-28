@@ -11,8 +11,9 @@ on:
         required: false
         type: string
 
+# Read-only by default; only the publish job gets write access to create the release.
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -21,8 +22,56 @@ env:
   MAX_BIN_BYTES_LINUX: "52428800"   # 50 MiB
 
 jobs:
+  # Ship only a commit whose CI run on main passed, without running CI a second time: wait for the run
+  # that pushing this commit to main started (normally by the same `git push`). The builds below run
+  # meanwhile, and publish waits for this job.
+  ci-gate:
+    name: Require CI Success on main
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      actions: read
+    steps:
+      - name: Wait for the CI run of this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          find_run() {
+            gh run list --workflow ci.yml --branch main --commit "$SHA" --json databaseId,event \
+              --jq '[.[] | select(.event == "push" or .event == "workflow_dispatch")][0].databaseId // empty'
+          }
+
+          # The run shows up a few seconds after the push; give it up to 10 minutes.
+          RUN_ID=""
+          for _ in $(seq 1 40); do
+            RUN_ID="$(find_run)"
+            [[ -n "$RUN_ID" ]] && break
+            sleep 15
+          done
+          if [[ -z "$RUN_ID" ]]; then
+            echo "::error::No CI run on main for $SHA. Push this commit to main (a docs-only commit skips CI: run CI on main via workflow_dispatch), then re-run this workflow."
+            exit 1
+          fi
+
+          RUN_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$RUN_ID"
+          echo "Waiting for CI: $RUN_URL"
+          while true; do
+            STATE="$(gh run view "$RUN_ID" --json status,conclusion --jq '"\(.status) \(.conclusion)"')"
+            [[ "$STATE" == completed* ]] && break
+            sleep 30
+          done
+
+          if [[ "$STATE" != "completed success" ]]; then
+            echo "::error::CI for $SHA did not pass ($STATE): $RUN_URL"
+            exit 1
+          fi
+          echo "CI passed: $RUN_URL"
+
   verify:
-    name: Verify Version & Metadata
+    name: Verify Version
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.meta.outputs.version }}
@@ -38,6 +87,9 @@ jobs:
 
       - name: Verify Cargo.toml version matches tag and Cargo.lock is current
         id: meta
+        env:
+          # Via env, not inline `${{ }}`, so the input can't inject shell code.
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
           CARGO_VERSION="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
@@ -45,8 +97,8 @@ jobs:
           if [[ "${GITHUB_REF_TYPE:-}" == "tag" ]]; then
             TAG="${GITHUB_REF_NAME}"
             SHOULD_PUBLISH="true"
-          elif [[ -n "${{ inputs.tag }}" ]]; then
-            TAG="${{ inputs.tag }}"
+          elif [[ -n "${INPUT_TAG:-}" ]]; then
+            TAG="$INPUT_TAG"
             SHOULD_PUBLISH="false"
           else
             TAG="v${CARGO_VERSION}"
@@ -77,13 +129,6 @@ jobs:
           echo "should_publish=$SHOULD_PUBLISH" >> "$GITHUB_OUTPUT"
           echo "Verified version=$CARGO_VERSION tag=$TAG prerelease=$IS_PRERELEASE publish=$SHOULD_PUBLISH"
 
-      - name: Validate Linux desktop & AppStream metadata
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends desktop-file-utils appstream
-          desktop-file-validate packaging/linux/fastcsv.desktop
-          appstreamcli validate --no-net packaging/linux/io.github.mochi_cut.fastcsv.metainfo.xml
-
   build-windows:
     name: Build Windows Artifacts (${{ matrix.arch }})
     needs: verify
@@ -100,11 +145,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      # No Cargo cache: a cache saved under a tag is never restored by the next tag, and the stale
+      # entries only fill the repo's cache quota and evict main's CI caches. Releases build clean.
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@v2
 
       - name: Build dist binary
         run: cargo build --profile dist --locked -p fastcsv
@@ -191,11 +235,9 @@ jobs:
             libxkbcommon-dev \
             libxkbcommon-x11-dev
 
+      # No Cargo cache, for the same reason as the Windows build.
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@v2
 
       - name: Install Linux packaging tools
         uses: taiki-e/install-action@v2
@@ -261,8 +303,10 @@ jobs:
 
   publish:
     name: Generate Checksums & Publish Release
-    needs: [verify, build-windows, build-linux]
+    needs: [ci-gate, verify, build-windows, build-linux]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Download all built artifacts
         uses: actions/download-artifact@v4
