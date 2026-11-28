@@ -4,18 +4,18 @@
 
 # Fast CSV
 
-**A lightweight, native CSV editor built for speed.**
+**A lightweight, native CSV editor built in Rust for speed.**
 
 [![Latest Release](https://img.shields.io/github/v/release/mochi-cut/fastcsv?sort=semver)](https://github.com/mochi-cut/fastcsv/releases/latest)
 [![CI](https://img.shields.io/github/actions/workflow/status/mochi-cut/fastcsv/ci.yml?branch=main&label=CI)](https://github.com/mochi-cut/fastcsv/actions/workflows/ci.yml)
-[![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](Cargo.toml)
+[![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](#license)
 [![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-lightgrey)](#download--install)
 
 **English** | [日本語](README.ja.md)
 
-[Download](#download--install) · [Why Fast CSV?](#why-fast-csv) · [CLI](#cli-usage) · [Features](#features) · [Shortcuts](#keyboard-shortcuts) · [Configuration](#configuration) · [Architecture](docs/ARCHITECTURE.md)
+[Download](#download--install) · [Why Fast CSV?](#why-fast-csv) · [CLI](#cli-usage) · [Features](#features) · [Performance](#performance--design) · [Configuration](#configuration)
 
-<img src="assets/screenshots/screenshot-en.png" alt="Fast CSV in the light theme (left) and the dark theme (right)" />
+<img src="assets/screenshots/screenshot-en.png" alt="Fast CSV in light theme (left) and dark theme (right)" />
 
 </div>
 
@@ -25,28 +25,48 @@
 
 | | |
 | --- | --- |
-| **Instant on Huge Files** | Keeps the original file as an immutable byte buffer with an edit overlay and incremental background row indexing (1M rows / 88 MB indexed in ~1.5 s). A custom 2D-virtualized GPUI grid paints only visible cells smoothly. |
-| **Lossless Minimal-Diff Saves** | Unmodified rows and fields are copied straight from the original raw bytes—preserving quoting style, delimiters, line endings (`LF`/`CRLF`), and encodings (`UTF-8`, `UTF-8 BOM`, `Shift_JIS`) for clean Git diffs. |
-| **Spreadsheet-Native UX** | Excel & Google Sheets keyboard shortcuts, full Japanese IME input, drag-to-reorder rows and columns, multi-tab workspace, Excel-compatible TSV clipboard, live selection stats, and undo history preserved across saves. |
-| **Editor & Git Friendly** | Files under 128 MB load into RAM so VS Code and Git never hit file locks on Windows. Clean tabs auto-reload on external disk changes; modified tabs show a non-destructive reload banner. |
+| **Instant on Huge Files** | Opens million-row CSVs (~88 MB) without waiting, letting you scroll and edit smoothly right away. |
+| **Lossless Minimal-Diff Saves** | Rewrites only what you changed—preserving quoting style, delimiters, line endings (`LF` / `CRLF`), and encodings (`UTF-8` / `UTF-8 BOM` / `Shift_JIS`) so Git diffs stay minimal. |
+| **Spreadsheet-Native Feel** | Familiar Excel & Google Sheets shortcuts, full Japanese IME input, drag-to-reorder rows and columns, multi-tab workspace, Excel-compatible TSV copy/paste, and undo history preserved across saves. |
+| **Lightweight & Tool-Friendly** | A ~16 MB native app with fast startup. Files under 128 MB load into RAM so Windows never locks them against VS Code or Git. External disk changes auto-reload clean tabs and show a non-destructive reload banner on modified ones. |
 
 ---
 
 ## Download & Install
 
-Grab the latest prebuilt release from [**GitHub Releases**](https://github.com/mochi-cut/fastcsv/releases/latest) (`x86_64` and `aarch64` / ARM64 builds for both Windows and Linux):
+### Windows
 
-| Platform | Format | Arch | Download & Install |
-| --- | --- | --- | --- |
-| **Windows** | **Installer** (`.exe`) | `x86_64` / `aarch64` | Download `fastcsv-*-<arch>-windows-setup.exe` from [Releases](https://github.com/mochi-cut/fastcsv/releases/latest). Per-user install (no admin needed), optional `PATH` setup, Start Menu shortcut, and `.csv`/`.tsv`/`.tab` **Open with** registration. |
-| **Linux** (Debian / Ubuntu) | **`.deb`** | `x86_64` / `aarch64` | `sudo apt install ./fastcsv-*-<arch>-linux.deb` |
-| **Linux** (Fedora / RHEL) | **`.rpm`** | `x86_64` / `aarch64` | `sudo dnf install ./fastcsv-*-<arch>-linux.rpm` |
-| **Linux** (Universal) | **`AppImage`** | `x86_64` / `aarch64` | `chmod +x fastcsv-*-<arch>.AppImage && ./fastcsv-*-<arch>.AppImage` |
+Install via the setup wizard—no admin rights required, with optional `PATH` registration and setting Fast CSV as the default application for `.csv`, `.tsv`, and `.tab` files.
 
-Every release includes `SHA256SUMS.txt` so you can verify downloads with `sha256sum -c SHA256SUMS.txt` (Linux) or `Get-FileHash` (Windows).
+- [x86_64 Installer (`fastcsv-x86_64-windows-setup.exe`)](https://github.com/mochi-cut/fastcsv/releases/latest/download/fastcsv-x86_64-windows-setup.exe)
+- [aarch64 (ARM64) Installer (`fastcsv-aarch64-windows-setup.exe`)](https://github.com/mochi-cut/fastcsv/releases/latest/download/fastcsv-aarch64-windows-setup.exe)
+
+### Linux (Debian / Ubuntu)
+
+```sh
+curl -fLO "https://github.com/mochi-cut/fastcsv/releases/latest/download/fastcsv-$(uname -m)-linux.deb" && \
+  sudo apt install "./fastcsv-$(uname -m)-linux.deb"
+```
+
+### Linux (Fedora / RHEL)
+
+```sh
+curl -fLO "https://github.com/mochi-cut/fastcsv/releases/latest/download/fastcsv-$(uname -m)-linux.rpm" && \
+  sudo dnf install "./fastcsv-$(uname -m)-linux.rpm"
+```
+
+### Linux (AppImage)
+
+```sh
+curl -fLO "https://github.com/mochi-cut/fastcsv/releases/latest/download/fastcsv-$(uname -m).AppImage" && \
+  chmod +x "fastcsv-$(uname -m).AppImage" && \
+  "./fastcsv-$(uname -m).AppImage"
+```
+
+`SHA256SUMS.txt` is also published on [GitHub Releases](https://github.com/mochi-cut/fastcsv/releases/latest) so you can verify downloads with `sha256sum -c SHA256SUMS.txt` (Linux) or `Get-FileHash` (Windows).
 
 <details>
-<summary><strong>Build from source</strong> (Rust stable, edition 2024)</summary>
+<summary><strong>Build from source</strong> (Rust stable / edition 2024)</summary>
 
 On Linux, install the native build dependencies first:
 
@@ -62,7 +82,7 @@ sudo dnf install -y pkg-config gcc gcc-c++ \
   libxkbcommon-devel libxkbcommon-x11-dev
 ```
 
-Then build and test (first build takes ~5–6 minutes to compile GPUI):
+Then build and test:
 
 ```sh
 cargo build --release -p fastcsv      # target/release/fastcsv[.exe]
@@ -75,15 +95,15 @@ cargo test --workspace                # run core + app + CLI tests
 
 ## CLI Usage
 
-Launch `fastcsv` with zero, one, or any number of CSV/TSV files (each opens in its own tab):
+Launch `fastcsv` from the terminal. Passing multiple files opens each in its own tab:
 
 ```sh
-fastcsv                               # open empty window (Ctrl+O or drag & drop files)
-fastcsv data.csv                      # open a single file in a new window
+fastcsv                               # open an empty window
+fastcsv data.csv                      # open a file in a new window
 fastcsv sales.csv items.tsv log.tab   # open multiple files in tabs
 fastcsv --reuse-window data.csv       # open as a tab in an existing window if running
-fastcsv ./-leading-dash.csv           # a filename starting with '-' needs a path prefix
-fastcsv --help                        # show CLI usage (or -h)
+fastcsv ./-leading-dash.csv           # prefix filenames starting with '-' with a path
+fastcsv --help                        # show help (or -h)
 fastcsv --version                     # print version (or -v)
 ```
 
@@ -92,22 +112,13 @@ fastcsv --version                     # print version (or -v)
 ## Features
 
 - **Automatic Dialect & Encoding Detection**: Detects delimiter (`,`, `\t`, `;`, `|`), quoting, header row, line ending (`LF` / `CRLF`), and encoding (`UTF-8`, `UTF-8 BOM`, `Shift_JIS`).
-- **Focused Grid Editing**:
-  - Real file line numbers (header = line 1), matching external compiler/tool `file:line` diagnostics.
-  - Cell preview bar that works like a spreadsheet formula bar: expand it to read the full text, or click it to edit the active cell there, including multi-line values. Long text overflows into empty adjacent cells just like Excel.
-  - Drag row numbers or column headers to reorder rows/columns; double-click column headers to rename or column borders to auto-fit.
-  - Unsaved cells are tinted cleanly so changes stand out; undo/redo continues working even after saving.
-  - Native OS Open / Save As dialogs with CSV/TSV (`.csv`, `.tsv`, `.tab`) extension filters and All Files fallback.
-- **Fast Background Search & Replace**: Case-sensitive, whole-cell, and regular-expression search across large files with live highlighting, single replace, transactional Replace All (single undo), and Go to Line (`12` or `12:3`).
-- **Customizable View & Themes**:
-  - Grid-only zoom (`50%`–`300%`) anchored to cursor or active cell, with one-click reset in the status bar.
-  - Automatic OS Light / Dark theme sync with a cool slate-charcoal + mint dark theme (`crates/fastcsv-app/themes/dark.json`).
-  - Built-in **English** and **Japanese** UI following your OS language (switchable anytime under **View → Language**).
-  - Native Windows and Linux (X11 + Wayland, including GNOME CSD) support.
+- **Grid Editing**: Direct cell editing, formula-style cell preview bar for reading full text and editing multi-line values, insert/delete/drag-to-reorder rows and columns, column renaming and auto-fit widths, and undo/redo preserved across saves.
+- **Search, Replace & Navigation**: Case-sensitive, whole-cell, and regular-expression search; single or transactional Replace All; and Go to Cell / Line (`B2`, `12`, or `12:3`).
+- **Selection Statistics**: Shows count, sum, average, min, and max of selected numeric cells in the status bar.
+- **View & Platform Support**: Grid zoom (`50%`–`300%`), OS light/dark theme sync, built-in English and Japanese UI (switchable under **View → Language**), and native Windows and Linux (X11 / Wayland) support.
 
----
-
-## Keyboard Shortcuts
+<details>
+<summary><strong>Keyboard Shortcuts</strong> (Excel & Google Sheets conventions)</summary>
 
 ### Essential Shortcuts
 
@@ -120,14 +131,13 @@ fastcsv --version                     # print version (or -v)
 | Undo / Redo | `Ctrl+Z` / `Ctrl+Y`, `Ctrl+Shift+Z` |
 | Copy / Cut / Paste (Excel TSV) | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` |
 | Find / Replace / Next / Prev | `Ctrl+F` / `Ctrl+H` / `F3` / `Shift+F3` |
-| Go to Line (`12` or `12:3`) | `Ctrl+G` |
+| Go to Cell / Line (`B2`, `12`, `12:3`) | `Ctrl+G` |
 | Insert / Delete Row or Column | `Ctrl+Alt+=` / `Ctrl+Alt+-` |
 | Move Rows / Move Columns | `Alt+Up` / `Alt+Down`, `Alt+Left` / `Alt+Right` |
 | Zoom In / Out / Reset | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` (or `Ctrl+Scroll`) |
 | Toggle Header Row | `Ctrl+Shift+H` |
 
-<details>
-<summary><strong>Full keyboard shortcut reference</strong> (Excel & Google Sheets conventions)</summary>
+### Navigation, Editing & Search Details
 
 | Action | Shortcut |
 | --- | --- |
@@ -142,45 +152,45 @@ fastcsv --version                     # print version (or -v)
 | Delete Rows | `Ctrl+Shift+K` |
 | Rename Column | Double-click column header |
 | Resize / Auto-fit Column | Drag / double-click column border |
-| Toggle Full Cell Preview | `Ctrl+Shift+U` |
-| Edit in Cell Preview Bar / Line Break There | Click the bar (`F2` on a multi-line cell) / `Alt+Enter` |
+| Expand / Collapse Cell Preview Bar | `Ctrl+Shift+U` |
+| Edit in Cell Preview Bar / Line Break | Click the bar (`F2` on a multi-line cell) / `Alt+Enter` |
 | Search Options (Case / Whole Cell / Regex) | `Alt+C` / `Alt+W` / `Alt+R` |
-| Replace Next / Replace All | `Enter` / `Ctrl+Alt+Enter` (in Replace bar) |
+| Replace / Replace All | `Enter` / `Ctrl+Alt+Enter` (in Replace bar) |
 
 </details>
 
 ---
 
-## Configuration
+## Performance & Design
 
-User preferences (theme, language, zoom) are stored automatically as JSON:
+Built natively with Rust and GPUI so large files open quickly and stay light on memory.
 
-- **Windows**: `%APPDATA%\fastcsv\settings.json`
-- **Linux**: `~/.config/fastcsv/settings.json`
-- **Custom override**: Set `FASTCSV_CONFIG_DIR` to point to an alternate folder.
+- File loading and row indexing run in the background, so you can start viewing and editing large files without waiting for indexing to finish.
+- Files under 128 MB load into RAM, while files 128 MB and larger are memory-mapped. Memory usage does not grow linearly with file size—overhead is primarily the row index (8 bytes per row).
 
-Dark-theme color overrides live in `crates/fastcsv-app/themes/dark.json` and UI strings live in `crates/fastcsv-app/locales/app.yml` (verified for completeness by `cargo test`).
+### Typical Memory Usage
+
+| State | Memory (Reference) |
+| --- | --- |
+| Startup (no file) | ~17 MB |
+| 1,000-row CSV | ~20 MB |
+| 1M-row CSV (~88 MB) | ~117 MB |
+| 10M-row CSV (~850 MB) | ~96 MB |
+
+<sub>Reference measurements from a Windows 11 release build (Private Working Set). Actual usage varies by system and file structure.</sub>
 
 ---
 
-## Architecture & Project Layout
+## Configuration
 
-| Path | Description |
-| --- | --- |
-| `crates/fastcsv-core` | UI-independent CSV engine: immutable source / mmap, incremental row index, dialect sniffer, edit overlay, transactional undo/redo, regex search, and minimal-diff writer |
-| `crates/fastcsv-app` | GPUI desktop application (`gpui-kit`): CLI, workspace, custom menu bar, 2D virtualized grid, search/replace bar, native file dialogs, themes & i18n |
-| `packaging/` | Windows Inno Setup installer (`fastcsv.iss`) and Linux Desktop / AppStream / AppImage assets |
-| `docs/ARCHITECTURE.md` | Detailed architecture notes and roadmap |
-| `GDD.md` | Spreadsheet & CSV editor interaction research |
+User preferences (theme, language, zoom) are saved automatically as JSON:
 
-### Known Limitations
-
-- Multi-line cells are edited in the cell preview bar rather than in the grid, where they show collapsed on one line with `↵`.
-- Line numbers count CSV records rather than embedded newlines inside quoted cells.
-- Sorting, filtering, and Command Palette are planned for future releases.
+- **Windows**: `%APPDATA%\fastcsv\settings.json`
+- **Linux**: `~/.config/fastcsv/settings.json`
+- **Custom location**: Set `FASTCSV_CONFIG_DIR` to use an alternate directory
 
 ---
 
 ## License
 
-Dual-licensed under **MIT** or **Apache-2.0**, at your option.
+Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE).
