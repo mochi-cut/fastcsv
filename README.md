@@ -79,8 +79,9 @@ Launch `fastcsv` with zero, one, or any number of CSV/TSV files (each opens in i
 
 ```sh
 fastcsv                               # open empty window (Ctrl+O or drag & drop files)
-fastcsv data.csv                      # open a single file
+fastcsv data.csv                      # open a single file in a new window
 fastcsv sales.csv items.tsv log.tab   # open multiple files in tabs
+fastcsv --reuse-window data.csv       # open as a tab in an existing window if running
 fastcsv ./-leading-dash.csv           # a filename starting with '-' needs a path prefix
 fastcsv --help                        # show CLI usage (or -h)
 fastcsv --version                     # print version (or -v)

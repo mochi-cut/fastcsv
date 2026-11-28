@@ -5,7 +5,7 @@ pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum CliAction {
-    Run { paths: Vec<PathBuf> },
+    Run { paths: Vec<PathBuf>, reuse_window: bool },
     Exit { code: i32, stdout: Option<String>, stderr: Option<String> },
 }
 
@@ -19,6 +19,7 @@ where
 {
     let mut show_help = false;
     let mut show_version = false;
+    let mut reuse_window = false;
     let mut paths = Vec::new();
 
     for arg in args.into_iter().skip(1) {
@@ -30,6 +31,10 @@ where
                 }
                 "--version" => {
                     show_version = true;
+                    continue;
+                }
+                "--reuse-window" => {
+                    reuse_window = true;
                     continue;
                 }
                 _ if text.starts_with("--") => return unknown_option(text),
@@ -55,7 +60,7 @@ where
     if show_version {
         return CliAction::Exit { code: 0, stdout: Some(version_text()), stderr: None };
     }
-    CliAction::Run { paths }
+    CliAction::Run { paths, reuse_window }
 }
 
 fn unknown_option(opt: &str) -> CliAction {
@@ -78,6 +83,7 @@ Arguments:
   [FILE...]             CSV or TSV files to open as tabs
 
 Options:
+  --reuse-window        Open files as tabs in an existing window if running
   -h, --help            Show this help message and exit
   -v, --version         Print version information and exit
 "
@@ -163,7 +169,7 @@ mod tests {
 
     #[test]
     fn no_args_runs_empty() {
-        assert_eq!(parse(os_args(&["fastcsv"])), CliAction::Run { paths: vec![] });
+        assert_eq!(parse(os_args(&["fastcsv"])), CliAction::Run { paths: vec![], reuse_window: false });
     }
 
     #[test]
@@ -176,8 +182,25 @@ mod tests {
                     PathBuf::from("dir/b.tsv"),
                     PathBuf::from("-"),
                     PathBuf::from("./-dash.csv")
-                ]
+                ],
+                reuse_window: false,
             }
+        );
+    }
+
+    #[test]
+    fn reuse_window_flag_sets_option() {
+        assert_eq!(
+            parse(os_args(&["fastcsv", "--reuse-window"])),
+            CliAction::Run { paths: vec![], reuse_window: true }
+        );
+        assert_eq!(
+            parse(os_args(&["fastcsv", "--reuse-window", "a.csv", "b.tsv"])),
+            CliAction::Run { paths: vec![PathBuf::from("a.csv"), PathBuf::from("b.tsv")], reuse_window: true }
+        );
+        assert_eq!(
+            parse(os_args(&["fastcsv", "a.csv", "--reuse-window"])),
+            CliAction::Run { paths: vec![PathBuf::from("a.csv")], reuse_window: true }
         );
     }
 
@@ -191,6 +214,7 @@ mod tests {
             assert!(stderr.is_none());
             let out = stdout.unwrap();
             assert!(out.contains("Usage:"));
+            assert!(out.contains("--reuse-window"));
             assert!(out.contains("-v, --version"));
             assert!(!out.contains("--verbose"));
         }

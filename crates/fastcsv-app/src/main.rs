@@ -18,6 +18,7 @@ mod palette;
 mod prompt;
 mod recent;
 mod settings;
+mod single_instance;
 mod workspace;
 
 use std::borrow::Cow;
@@ -69,8 +70,8 @@ fn load_linux_window_icon() -> Option<std::sync::Arc<image::RgbaImage>> {
 }
 
 fn main() {
-    let paths = match cli::parse(std::env::args_os()) {
-        cli::CliAction::Run { paths } => paths,
+    let (paths, reuse_window) = match cli::parse(std::env::args_os()) {
+        cli::CliAction::Run { paths, reuse_window } => (paths, reuse_window),
         cli::CliAction::Exit { code, stdout, stderr } => {
             cli::finish_exit(code, stdout.as_deref(), stderr.as_deref());
         }
@@ -79,7 +80,35 @@ fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(DEFAULT_LOG_FILTER)).init();
     cli::log_startup_binary_size();
 
-    gpui_kit::application().with_assets(AppAssets).run(move |cx| {
+    let (open_tx, open_rx) = single_instance::request_channel();
+    let instance_guard = match single_instance::startup(reuse_window, &paths, open_tx.clone()) {
+        single_instance::Startup::Forwarded => return,
+        single_instance::Startup::Primary(guard) => Some(guard),
+        single_instance::Startup::Standalone => None,
+    };
+    let shutdown_handle = instance_guard.as_ref().map(single_instance::InstanceGuard::shutdown_handle);
+
+    let app = gpui_kit::application().with_assets(AppAssets);
+    let url_tx = open_tx.clone();
+    app.on_open_urls(move |urls| {
+        let opened = single_instance::urls_to_paths(&urls);
+        if !opened.is_empty() {
+            let _ = url_tx.send(single_instance::OpenRequest { paths: opened });
+        }
+    });
+    app.on_reopen(move |cx| {
+        cx.activate(true);
+        let _ = open_tx.send(single_instance::OpenRequest { paths: Vec::new() });
+    });
+    app.run(move |cx| {
+        if let Some(handle) = shutdown_handle {
+            cx.on_app_quit(move |_| {
+                handle.shutdown();
+                std::future::ready(())
+            })
+            .detach();
+        }
+
         palette::init_platform_font(cx);
         gpui_kit::init(cx);
         palette::install_themes(cx);
@@ -107,11 +136,12 @@ fn main() {
         };
         gpui_kit::open_window(options, cx, |window, cx| {
             palette::apply_theme(Settings::get(cx).theme, window, cx);
-            cx.new(|cx| Workspace::new(paths, window, cx))
+            cx.new(|cx| Workspace::new(paths, Some(open_rx), window, cx))
         })
         .expect("failed to open window");
         cx.activate(true);
     });
+    drop(instance_guard);
 }
 
 #[cfg(test)]

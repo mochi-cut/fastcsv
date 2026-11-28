@@ -39,6 +39,7 @@ fn cli_help_exits_zero_with_usage() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("Usage:"), "missing Usage in:\n{stdout}");
     assert!(stdout.contains("fastcsv"), "missing binary name in:\n{stdout}");
+    assert!(stdout.contains("--reuse-window"), "missing --reuse-window in:\n{stdout}");
     assert!(stdout.contains("--version"), "missing --version in:\n{stdout}");
     assert!(out.stderr.is_empty(), "unexpected stderr: {}", String::from_utf8_lossy(&out.stderr));
 }

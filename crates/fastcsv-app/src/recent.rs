@@ -101,7 +101,7 @@ impl RecentFiles {
 }
 
 /// Identity used for de-duplication: the resolved path, case-folded on Windows.
-fn file_key(path: &Path) -> PathBuf {
+pub(crate) fn file_key(path: &Path) -> PathBuf {
     let resolved =
         std::fs::canonicalize(path).or_else(|_| std::path::absolute(path)).unwrap_or_else(|_| path.to_path_buf());
     if cfg!(windows) { PathBuf::from(resolved.to_string_lossy().to_lowercase()) } else { resolved }

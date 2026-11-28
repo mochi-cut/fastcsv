@@ -21,8 +21,9 @@ use crate::{
     menu_bar::MenuBar,
     menus,
     palette::{self, Palette},
-    recent::RecentFiles,
+    recent::{self, RecentFiles},
     settings::{self, Settings, ThemeChoice},
+    single_instance::RequestReceiver,
 };
 
 /// Filled dot marking a tab with unsaved changes; the bundled Lucide set has no filled circle.
@@ -72,11 +73,17 @@ pub struct Workspace {
     dialog_open: bool,
     menu_bar: Entity<MenuBar>,
     pub(crate) find: FindState,
+    _open_requests_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl Workspace {
-    pub fn new(paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        paths: Vec<PathBuf>,
+        open_requests: Option<RequestReceiver>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let appearance = cx.observe_window_appearance(window, |_, window, cx| {
             if Settings::get(cx).theme == ThemeChoice::System {
                 palette::apply_theme(ThemeChoice::System, window, cx);
@@ -98,11 +105,21 @@ impl Workspace {
             dialog_open: false,
             menu_bar: MenuBar::new(cx),
             find: FindState::default(),
+            _open_requests_task: None,
             _subscriptions: vec![appearance, forward_focus],
         };
         window.focus(&this.empty_focus, cx);
         for path in paths {
             this.open_path(path, window, cx);
+        }
+        if let Some(mut rx) = open_requests {
+            this._open_requests_task = Some(cx.spawn_in(window, async move |this, cx| {
+                while let Some(req) = rx.recv().await {
+                    if this.update_in(cx, |this, window, cx| this.handle_open_request(req.paths, window, cx)).is_err() {
+                        break;
+                    }
+                }
+            }));
         }
         window.on_window_should_close(cx, {
             let ws = cx.entity().downgrade();
@@ -115,6 +132,14 @@ impl Workspace {
             }
         });
         this
+    }
+
+    fn handle_open_request(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        for path in paths {
+            self.open_path(path, window, cx);
+        }
+        window.activate_window();
+        cx.activate(true);
     }
 
     /// Returns `true` if safe to quit immediately; otherwise prompts asynchronously and returns `false`.
@@ -144,12 +169,15 @@ impl Workspace {
     }
 
     pub fn open_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(i) = self.tabs.iter().position(|t| t.read(cx).path().as_deref() == Some(path.as_path())) {
+        let key = recent::file_key(&path);
+        if let Some(i) =
+            self.tabs.iter().position(|t| t.read(cx).path().as_deref().is_some_and(|p| recent::file_key(p) == key))
+        {
             self.remember(&path, cx);
             self.activate(i, window, cx);
             return;
         }
-        if self.opening.contains(&path) {
+        if self.opening.iter().any(|p| recent::file_key(p) == key) {
             return;
         }
         self.opening.push(path.clone());

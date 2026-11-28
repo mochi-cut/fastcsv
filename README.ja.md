@@ -73,8 +73,9 @@ cargo test --workspace                # コア・アプリ・CLI テストを実
 
 ```sh
 fastcsv                               # 空のウィンドウで起動
-fastcsv data.csv                      # ファイルを開く
+fastcsv data.csv                      # 新しいウィンドウでファイルを開く
 fastcsv sales.csv items.tsv log.tab   # 複数ファイルを開く
+fastcsv --reuse-window data.csv       # 起動中のウィンドウがあればタブとして開く
 fastcsv --help                        # ヘルプを表示（-h でも可能）
 fastcsv --version                     # バージョンを表示（-v でも可能）
 ```
