@@ -31,6 +31,9 @@ use crate::{settings::Settings, workspace::Workspace};
 
 pub const APP_ICON_ASSET: &str = "fastcsv/icon.png";
 const APP_ICON_PNG: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/fastcsv-256.png"));
+/// Default log filter when `RUST_LOG` is unset: keep application and framework warnings while
+/// silencing harmless `zbus::proxy` XDG portal property-cache warnings on Linux.
+const DEFAULT_LOG_FILTER: &str = "warn,zbus::proxy=error";
 
 icon_assets!(ExtraIcons, [WholeWord, Regex, ReplaceAll]);
 
@@ -73,10 +76,11 @@ fn main() {
         }
     };
 
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(DEFAULT_LOG_FILTER)).init();
     cli::log_startup_binary_size();
 
     gpui_kit::application().with_assets(AppAssets).run(move |cx| {
+        palette::init_platform_font(cx);
         gpui_kit::init(cx);
         palette::install_themes(cx);
 
@@ -113,8 +117,26 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use gpui_kit::{AssetSource, assets::IconName};
+    use log::{Level, Log as _, Metadata};
 
-    use super::{APP_ICON_ASSET, AppAssets};
+    use super::{APP_ICON_ASSET, AppAssets, DEFAULT_LOG_FILTER};
+
+    #[test]
+    fn default_log_filter_silences_zbus_proxy_warn_only() {
+        let logger = env_logger::Builder::new().parse_filters(DEFAULT_LOG_FILTER).build();
+        let enabled = |target, level| logger.enabled(&Metadata::builder().target(target).level(level).build());
+
+        assert!(enabled("fastcsv", Level::Warn));
+        assert!(enabled("fastcsv::palette", Level::Warn));
+        assert!(!enabled("fastcsv", Level::Info));
+        assert!(enabled("gpui::text_system", Level::Warn));
+        assert!(!enabled("zbus::proxy", Level::Warn));
+        assert!(enabled("zbus::proxy", Level::Error));
+
+        // Explicit `RUST_LOG` values override the default filter completely.
+        let override_logger = env_logger::Builder::new().parse_filters("warn,zbus::proxy=warn").build();
+        assert!(override_logger.enabled(&Metadata::builder().target("zbus::proxy").level(Level::Warn).build()));
+    }
 
     #[test]
     fn app_icon_loads() {

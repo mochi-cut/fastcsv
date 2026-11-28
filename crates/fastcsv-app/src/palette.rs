@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use gpui_kit::{
-    App, Hsla, Window, black,
+    App, Font, Hsla, SharedString, Window, black,
     component::{ActiveTheme as _, Theme, ThemeConfig, ThemeMode, ThemeRegistry},
 };
 use serde_json::Value;
@@ -10,6 +10,19 @@ use crate::settings::ThemeChoice;
 
 const DARK_OVERRIDES: &str = include_str!("../themes/dark.json");
 const LIGHT_OVERRIDES: &str = include_str!("../themes/light.json");
+#[cfg(target_os = "linux")]
+const SYSTEM_UI_FONT: &str = ".SystemUIFont";
+/// Preferred Linux UI sans-serif families, aligned with GPUI's fallback stack and common distros.
+#[cfg(any(target_os = "linux", test))]
+const LINUX_UI_FONTS: &[&str] = &[
+    "Ubuntu", // Ubuntu
+    "Ubuntu Sans", // Ubuntu 24.04+
+    "Adwaita Sans", // GNOME 47+
+    "Cantarell", // GNOME / Fedora
+    "Noto Sans", // KDE / Arch
+    "DejaVu Sans", // Universal fallback
+    "Liberation Sans", // Common fallback
+];
 
 #[derive(Clone, Copy, Debug)]
 pub struct Palette {
@@ -105,22 +118,82 @@ impl Palette {
     }
 }
 
+/// Pre-seeds the global `Theme` with an installed UI font before `gpui_kit::init` runs.
+///
+/// On Linux, `gpui_component::theme::init` otherwise probes `.SystemUIFont` on startup, causing
+/// `gpui::text_system` to log a `WARN` when the family GPUI maps it to is not installed.
+pub fn init_platform_font(cx: &mut App) {
+    if cx.has_global::<Theme>() {
+        return;
+    }
+    if let Some(family) = resolve_platform_font(cx) {
+        let mut theme = Theme::default();
+        theme.font_family = family;
+        cx.set_global(theme);
+    }
+}
+
+/// Returns the current text font with the active theme's font family applied.
+///
+/// Outside `prepaint`/`paint` (such as action handlers or `render`), `window.text_style()` falls
+/// back to GPUI's default `.SystemUIFont` instead of the `Root` theme font.
+pub fn text_font(window: &Window, cx: &App) -> Font {
+    let mut font = window.text_style().font();
+    if cx.has_global::<Theme>() {
+        font.family = cx.theme().font_family.clone();
+    }
+    font
+}
+
 /// Overlays `themes/dark.json` and `themes/light.json` onto the default themes; takes effect on the
 /// next [`apply_theme`].
 pub fn install_themes(cx: &mut App) {
     if !cx.has_global::<Theme>() {
         return;
     }
+    let platform_font = resolve_platform_font(cx);
     let registry = ThemeRegistry::global(cx);
     let (base_dark, base_light) = (registry.default_dark_theme().clone(), registry.default_light_theme().clone());
     match overlay(&base_dark, DARK_OVERRIDES) {
-        Ok(dark) => Theme::global_mut(cx).dark_theme = Rc::new(dark),
+        Ok(dark) => Theme::global_mut(cx).dark_theme = Rc::new(with_font_fallback(dark, platform_font.as_ref())),
         Err(e) => log::warn!("failed to apply the dark theme colors: {e:#}"),
     }
     match overlay(&base_light, LIGHT_OVERRIDES) {
-        Ok(light) => Theme::global_mut(cx).light_theme = Rc::new(light),
+        Ok(light) => Theme::global_mut(cx).light_theme = Rc::new(with_font_fallback(light, platform_font.as_ref())),
         Err(e) => log::warn!("failed to apply the light theme colors: {e:#}"),
     }
+}
+
+#[cfg(target_os = "linux")]
+fn resolve_platform_font(cx: &App) -> Option<SharedString> {
+    if cx.has_global::<Theme>() {
+        let current = &Theme::global(cx).font_family;
+        if current.as_ref() != SYSTEM_UI_FONT {
+            return Some(current.clone());
+        }
+    }
+    pick_linux_font(&cx.text_system().all_font_names())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn resolve_platform_font(_cx: &App) -> Option<SharedString> {
+    None
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn pick_linux_font(installed: &[String]) -> Option<SharedString> {
+    LINUX_UI_FONTS
+        .iter()
+        .copied()
+        .find(|&candidate| installed.iter().any(|name| name.as_str() == candidate))
+        .map(SharedString::from)
+}
+
+fn with_font_fallback(mut theme: ThemeConfig, fallback: Option<&SharedString>) -> ThemeConfig {
+    if theme.font_family.is_none() {
+        theme.font_family = fallback.cloned();
+    }
+    theme
 }
 
 fn overlay(base: &ThemeConfig, overrides: &str) -> anyhow::Result<ThemeConfig> {
@@ -222,5 +295,33 @@ mod tests {
         let theme = overlay(&base, r##"{ "colors": { "background": "#000000" } }"##).unwrap();
         assert_eq!(theme.colors.background.as_deref(), Some("#000000"));
         assert_eq!(theme.colors.ring.as_deref(), Some("#123456"));
+    }
+
+    #[test]
+    fn pick_linux_font_prefers_platform_ui_order() {
+        let names = |items: &[&str]| items.iter().copied().map(str::to_owned).collect::<Vec<_>>();
+
+        assert_eq!(pick_linux_font(&names(&["DejaVu Sans", "Ubuntu"])).as_deref(), Some("Ubuntu"));
+        assert_eq!(pick_linux_font(&names(&["Noto Sans", "Cantarell"])).as_deref(), Some("Cantarell"));
+        assert_eq!(pick_linux_font(&names(&["Liberation Sans", "DejaVu Sans"])).as_deref(), Some("DejaVu Sans"));
+        assert_eq!(pick_linux_font(&names(&["Liberation Sans"])).as_deref(), Some("Liberation Sans"));
+        assert_eq!(pick_linux_font(&names(&["Some Unknown Font"])), None);
+        assert_eq!(pick_linux_font(&[]), None);
+    }
+
+    #[test]
+    fn with_font_fallback_sets_missing_font_and_keeps_explicit() {
+        let fallback = SharedString::from("Ubuntu");
+
+        let filled = with_font_fallback(ThemeConfig::default(), Some(&fallback));
+        assert_eq!(filled.font_family.as_deref(), Some("Ubuntu"));
+
+        let mut explicit = ThemeConfig::default();
+        explicit.font_family = Some(SharedString::from("Inter"));
+        let kept = with_font_fallback(explicit, Some(&fallback));
+        assert_eq!(kept.font_family.as_deref(), Some("Inter"));
+
+        let untouched = with_font_fallback(ThemeConfig::default(), None);
+        assert_eq!(untouched.font_family, None);
     }
 }

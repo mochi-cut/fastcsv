@@ -26,7 +26,7 @@ use crate::{
     actions::*,
     grid::{self, GridElement, Metrics, Scale},
     i18n,
-    palette::Palette,
+    palette::{self, Palette},
     settings::{self, Settings},
 };
 
@@ -652,7 +652,7 @@ impl CsvEditor {
         let visible = first..(first + self.page_rows() as usize + 2).min(rows);
         let sample: Vec<usize> =
             (0..rows.min(AUTOFIT_SAMPLE_ROWS)).chain(visible.filter(|&r| r >= AUTOFIT_SAMPLE_ROWS)).collect();
-        let font = window.text_style().font();
+        let font = palette::text_font(window, cx);
         let font_size = px(Metrics::FONT_SIZE);
         let measure = |text: &str, bold: bool, window: &mut Window| -> f32 {
             if text.is_empty() {
@@ -867,7 +867,7 @@ impl CsvEditor {
     }
 
     /// Returns `true` when `text` contains a line break or is wider than the single-line preview area.
-    fn should_expand_preview(&self, text: &str, window: &mut Window) -> bool {
+    fn should_expand_preview(&self, text: &str, window: &mut Window, cx: &App) -> bool {
         if text.contains(['\n', '\r']) {
             return true;
         }
@@ -882,7 +882,7 @@ impl CsvEditor {
         };
         let run = TextRun {
             len: text.len(),
-            font: window.text_style().font(),
+            font: palette::text_font(window, cx),
             color: black(),
             background_color: None,
             underline: None,
@@ -928,7 +928,7 @@ impl CsvEditor {
             return;
         }
         self.goto = None;
-        let auto_expand = !self.preview_expanded && self.should_expand_preview(&value, window);
+        let auto_expand = !self.preview_expanded && self.should_expand_preview(&value, window, cx);
         if auto_expand {
             self.preview_expanded = true;
         }
@@ -959,7 +959,7 @@ impl CsvEditor {
                 InputEvent::Change => {
                     if !this.preview_expanded {
                         let current = input_for_sub.read(cx).value();
-                        if this.should_expand_preview(current.as_ref(), window) {
+                        if this.should_expand_preview(current.as_ref(), window, cx) {
                             this.preview_expanded = true;
                             if let Some(edit) = this.editing.as_mut() {
                                 edit.collapse_after = true;
@@ -1828,7 +1828,7 @@ impl CsvEditor {
         } else {
             let run = TextRun {
                 len: value.len(),
-                font: window.text_style().font(),
+                font: palette::text_font(window, cx),
                 color: palette.foreground,
                 background_color: None,
                 underline: None,
