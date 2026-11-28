@@ -115,12 +115,8 @@ impl RequestReceiver {
 }
 
 pub fn request_channel() -> (RequestSender, RequestReceiver) {
-    let inner = Arc::new(Mutex::new(ChannelInner {
-        queue: VecDeque::new(),
-        waker: None,
-        senders: 1,
-        receiver_dropped: false,
-    }));
+    let inner =
+        Arc::new(Mutex::new(ChannelInner { queue: VecDeque::new(), waker: None, senders: 1, receiver_dropped: false }));
     (RequestSender { inner: Arc::clone(&inner) }, RequestReceiver { inner })
 }
 
@@ -424,9 +420,9 @@ fn encode_native_path(path: &Path) -> io::Result<Vec<u8>> {
     }
     #[cfg(not(any(unix, windows)))]
     {
-        let text = path.to_str().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, "non-UTF-8 path unsupported on this target")
-        })?;
+        let text = path
+            .to_str()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "non-UTF-8 path unsupported on this target"))?;
         Ok(text.as_bytes().to_vec())
     }
 }
@@ -448,8 +444,8 @@ fn decode_path(tag: u8, raw: Vec<u8>) -> io::Result<PathBuf> {
             Ok(PathBuf::from(OsString::from_wide(&wide)))
         }
         TAG_UTF8 => {
-            let text = String::from_utf8(raw)
-                .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid UTF-8 path"))?;
+            let text =
+                String::from_utf8(raw).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid UTF-8 path"))?;
             Ok(PathBuf::from(text))
         }
         _ => Err(io::Error::new(io::ErrorKind::InvalidData, "unsupported IPC path encoding tag")),
@@ -490,7 +486,9 @@ mod unix_ipc {
         time::Duration,
     };
 
-    use super::{ACK_BYTE, InstanceGuard, RequestSender, ShutdownHandle, Startup, encode_request, handle_client_stream};
+    use super::{
+        ACK_BYTE, InstanceGuard, RequestSender, ShutdownHandle, Startup, encode_request, handle_client_stream,
+    };
 
     const IO_TIMEOUT: Duration = Duration::from_secs(2);
     const MAX_UNIX_SOCKET_PATH_BYTES: usize = 96;
@@ -632,12 +630,8 @@ mod unix_ipc {
         ino: u64,
         tx: RequestSender,
     ) -> InstanceGuard {
-        let state = Arc::new(ShutdownState {
-            path: socket_path.to_path_buf(),
-            dev,
-            ino,
-            stopped: AtomicBool::new(false),
-        });
+        let state =
+            Arc::new(ShutdownState { path: socket_path.to_path_buf(), dev, ino, stopped: AtomicBool::new(false) });
         let thread_state = Arc::clone(&state);
         let thread = std::thread::Builder::new()
             .name("fastcsv-ipc".into())
@@ -741,7 +735,9 @@ mod windows_ipc {
         time::{Duration, Instant},
     };
 
-    use super::{ACK_BYTE, InstanceGuard, RequestSender, ShutdownHandle, Startup, encode_request, handle_client_stream};
+    use super::{
+        ACK_BYTE, InstanceGuard, RequestSender, ShutdownHandle, Startup, encode_request, handle_client_stream,
+    };
 
     const INVALID_HANDLE_VALUE: isize = -1;
     const GENERIC_READ: u32 = 0x8000_0000;

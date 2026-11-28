@@ -15,12 +15,12 @@ const SYSTEM_UI_FONT: &str = ".SystemUIFont";
 /// Preferred Linux UI sans-serif families, aligned with GPUI's fallback stack and common distros.
 #[cfg(any(target_os = "linux", test))]
 const LINUX_UI_FONTS: &[&str] = &[
-    "Ubuntu", // Ubuntu
-    "Ubuntu Sans", // Ubuntu 24.04+
-    "Adwaita Sans", // GNOME 47+
-    "Cantarell", // GNOME / Fedora
-    "Noto Sans", // KDE / Arch
-    "DejaVu Sans", // Universal fallback
+    "Ubuntu",          // Ubuntu
+    "Ubuntu Sans",     // Ubuntu 24.04+
+    "Adwaita Sans",    // GNOME 47+
+    "Cantarell",       // GNOME / Fedora
+    "Noto Sans",       // KDE / Arch
+    "DejaVu Sans",     // Universal fallback
     "Liberation Sans", // Common fallback
 ];
 
