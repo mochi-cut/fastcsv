@@ -1,9 +1,16 @@
 name: CI
 
 on:
+  # Docs and README screenshots don't affect the build, so changes to only those skip CI.
   push:
     branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'assets/screenshots/**'
   pull_request:
+    paths-ignore:
+      - '**.md'
+      - 'assets/screenshots/**'
   workflow_dispatch:
 
 concurrency:
@@ -12,6 +19,9 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # No debug info in CI's dev/test builds: nobody debugs them here, and on Linux it adds over 1 GiB per
+  # binary, slowing links and bloating the cache. Release builds have none anyway.
+  CARGO_PROFILE_DEV_DEBUG: "0"
   # Conservative initial release binary-size ceilings.
   # Tighten after measuring baseline v0.1 release builds on Windows and Linux.
   MAX_BIN_BYTES_WINDOWS: "41943040" # 40 MiB
@@ -46,19 +56,26 @@ jobs:
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
+        with:
+          # Keep the compiled dependencies even when a later step fails, so fixing it isn't a cold build.
+          cache-on-failure: true
 
       - name: Check formatting
         run: cargo fmt --all -- --check
 
+      # Each check below runs even if an earlier one failed, so one push reports every problem.
       - name: Run Clippy
+        if: ${{ !cancelled() }}
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Validate Linux desktop & AppStream metadata
+        if: ${{ !cancelled() }}
         run: |
           desktop-file-validate packaging/linux/fastcsv.desktop
           appstreamcli validate --no-net packaging/linux/io.github.mochi_cut.fastcsv.metainfo.xml
 
       - name: Validate packaging shell scripts
+        if: ${{ !cancelled() }}
         run: |
           bash -n packaging/linux/build-appimage.sh
           if grep -q $'\r' packaging/linux/build-appimage.sh; then
@@ -95,9 +112,13 @@ jobs:
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
+        with:
+          # Keep the compiled dependencies even when a later step fails, so fixing it isn't a cold build.
+          cache-on-failure: true
 
       - name: Run workspace test suite
-        run: cargo test --workspace --locked
+        # Keep going past a failing test binary so every suite reports.
+        run: cargo test --workspace --locked --no-fail-fast
 
   release-check:
     name: Release Build & Size Check (${{ matrix.os }})
@@ -128,6 +149,9 @@ jobs:
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
+        with:
+          # Keep the compiled dependencies even when a later step fails, so fixing it isn't a cold build.
+          cache-on-failure: true
 
       - name: Build release binary
         run: cargo build --release --locked -p fastcsv
