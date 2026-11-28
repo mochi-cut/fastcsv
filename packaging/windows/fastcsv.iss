@@ -22,7 +22,8 @@
   #define BinaryPath "..\..\target\dist\fastcsv.exe"
 #endif
 
-#define AppName "fastcsv"
+#define AppName "Fast CSV"
+#define AppDirName "fastcsv"
 #define AppExeName "fastcsv.exe"
 #define AppPublisher "mochi-cut"
 #define AppURL "https://github.com/mochi-cut/fastcsv"
@@ -37,7 +38,7 @@ AppPublisher={#AppPublisher}
 AppPublisherURL={#AppURL}
 AppSupportURL={#AppURL}/issues
 AppUpdatesURL={#AppURL}/releases
-DefaultDirName={autopf}\{#AppName}
+DefaultDirName={autopf}\{#AppDirName}
 DefaultGroupName={#AppName}
 AllowNoIcons=yes
 PrivilegesRequired=lowest
@@ -66,20 +67,20 @@ Name: "japanese"; MessagesFile: "compiler:Languages\Japanese.isl"
 english.TaskGroupIntegration=Desktop & CLI integration:
 english.TaskDesktopIcon=Create a &desktop shortcut
 english.TaskAddToPath=Add fastcsv to &PATH (enables `fastcsv` from terminal)
-english.TaskContextMenu=Add "Open with fastcsv" to Explorer context menu (.csv, .tsv, .tab)
-english.TaskAssociateCsv=Set fastcsv as the default application for .csv, .tsv, and .tab files
-english.OpenWithFastcsv=Open with fastcsv
+english.TaskContextMenu=Add "Open with Fast CSV" to Explorer context menu (.csv, .tsv, .tab)
+english.TaskAssociateCsv=Set Fast CSV as the default application for .csv, .tsv, and .tab files
+english.OpenWithFastcsv=Open with Fast CSV
 english.DocTypeName=CSV / TSV Document
-english.LaunchApp=Launch fastcsv
+english.LaunchApp=Launch Fast CSV
 
 japanese.TaskGroupIntegration=デスクトップ・CLI 連携:
 japanese.TaskDesktopIcon=デスクトップにショートカットを作成する(&D)
 japanese.TaskAddToPath=PATH に fastcsv を追加する（ターミナルから `fastcsv` を起動可能）(&P)
-japanese.TaskContextMenu=エクスプローラーの右クリックメニューに「fastcsv で開く」を追加する (.csv, .tsv, .tab)
+japanese.TaskContextMenu=エクスプローラーの右クリックメニューに「Fast CSV で開く」を追加する (.csv, .tsv, .tab)
 japanese.TaskAssociateCsv=.csv / .tsv / .tab ファイルの既定のアプリに設定する
-japanese.OpenWithFastcsv=fastcsv で開く
+japanese.OpenWithFastcsv=Fast CSV で開く
 japanese.DocTypeName=CSV / TSV ドキュメント
-japanese.LaunchApp=fastcsv を起動する
+japanese.LaunchApp=Fast CSV を起動する
 
 [Tasks]
 Name: "addtopath"; Description: "{cm:TaskAddToPath}"; GroupDescription: "{cm:TaskGroupIntegration}"

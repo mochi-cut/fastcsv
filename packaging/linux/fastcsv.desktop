@@ -1,7 +1,7 @@
 [Desktop Entry]
 Version=1.0
 Type=Application
-Name=fastcsv
+Name=Fast CSV
 GenericName=CSV Editor
 GenericName[ja]=CSV エディタ
 Comment=Fast native CSV and TSV editor

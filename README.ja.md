@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="assets/icons/fastcsv-512.png" width="96" height="96" alt="fastcsv ロゴ" />
+<img src="assets/icons/fastcsv-512.png" width="96" height="96" alt="Fast CSV ロゴ" />
 
-# fastcsv
+# Fast CSV
 
 **軽量で、高速な、Rust製ネイティブCSVエディター**
 
@@ -14,7 +14,7 @@
 
 [ダウンロード](#ダウンロード) · [特徴](#特徴) · [CLI](#cli-からの起動) · [機能](#主な機能) · [パフォーマンス](#パフォーマンス) 
 
-<img src="assets/screenshots/screenshot-ja.png" alt="fastcsv の画面（左: ライトテーマ、右: ダークテーマ）" />
+<img src="assets/screenshots/screenshot-ja.png" alt="Fast CSV の画面（左: ライトテーマ、右: ダークテーマ）" />
 
 </div>
 

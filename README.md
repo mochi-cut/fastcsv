@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="assets/icons/fastcsv-512.png" width="96" height="96" alt="fastcsv logo" />
+<img src="assets/icons/fastcsv-512.png" width="96" height="96" alt="Fast CSV logo" />
 
-# fastcsv
+# Fast CSV
 
 **A lightweight, native CSV editor built for speed.**
 
@@ -13,15 +13,15 @@
 
 **English** | [日本語](README.ja.md)
 
-[Download](#download--install) · [Why fastcsv?](#why-fastcsv) · [CLI](#cli-usage) · [Features](#features) · [Shortcuts](#keyboard-shortcuts) · [Configuration](#configuration) · [Architecture](docs/ARCHITECTURE.md)
+[Download](#download--install) · [Why Fast CSV?](#why-fast-csv) · [CLI](#cli-usage) · [Features](#features) · [Shortcuts](#keyboard-shortcuts) · [Configuration](#configuration) · [Architecture](docs/ARCHITECTURE.md)
 
-<img src="assets/screenshots/screenshot-en.png" alt="fastcsv in the light theme (left) and the dark theme (right)" />
+<img src="assets/screenshots/screenshot-en.png" alt="Fast CSV in the light theme (left) and the dark theme (right)" />
 
 </div>
 
 ---
 
-## Why fastcsv?
+## Why Fast CSV?
 
 | | |
 | --- | --- |

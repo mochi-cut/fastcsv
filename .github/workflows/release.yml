@@ -291,7 +291,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.verify.outputs.tag }}
-          name: fastcsv ${{ needs.verify.outputs.tag }}
+          name: Fast CSV ${{ needs.verify.outputs.tag }}
           generate_release_notes: true
           prerelease: ${{ needs.verify.outputs.is_prerelease == 'true' }}
           fail_on_unmatched_files: true

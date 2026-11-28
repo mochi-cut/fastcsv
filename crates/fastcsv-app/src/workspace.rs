@@ -782,7 +782,7 @@ impl Workspace {
                 .gap_2()
                 .text_color(palette.muted_foreground)
                 .child(img(crate::APP_ICON_ASSET).size(px(64.)).mb_1())
-                .child(div().text_xl().text_color(palette.foreground).child("fastcsv"))
+                .child(div().text_xl().text_color(palette.foreground).child("Fast CSV"))
                 .child(tr!("empty.open_hint"))
                 .child(div().text_xs().child(tr!("empty.other_ways"))),
         )
@@ -816,9 +816,9 @@ impl Render for Workspace {
         let title = match self.active_editor() {
             Some(ed) => {
                 let ed = ed.read(cx);
-                format!("{}{} — fastcsv", if ed.is_dirty() { "● " } else { "" }, ed.title())
+                format!("{}{} — Fast CSV", if ed.is_dirty() { "● " } else { "" }, ed.title())
             }
-            None => "fastcsv".to_string(),
+            None => "Fast CSV".to_string(),
         };
         window.set_window_title(&title);
         let title_bar = matches!(window.window_decorations(), Decorations::Client { .. })

@@ -4,7 +4,7 @@
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>MIT OR Apache-2.0</project_license>
 
-  <name>fastcsv</name>
+  <name>Fast CSV</name>
   <summary>Fast native CSV and TSV editor</summary>
   <summary xml:lang="ja">高速なネイティブ CSV / TSV エディタ</summary>
 
@@ -14,7 +14,7 @@
 
   <description>
     <p>
-      fastcsv is a GPU-accelerated native CSV and TSV editor built with Rust and GPUI.
+      Fast CSV is a GPU-accelerated native CSV and TSV editor built with Rust and GPUI.
       It opens large files quickly with background row indexing, 2D virtualized grid rendering,
       and lossless minimal-diff saving.
     </p>
@@ -58,7 +58,7 @@
   <releases>
     <release version="0.1.0" date="2026-11-27">
       <description>
-        <p>Initial release of fastcsv for Windows and Linux.</p>
+        <p>Initial release of Fast CSV for Windows and Linux.</p>
       </description>
     </release>
   </releases>
