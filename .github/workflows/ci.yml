@@ -1,0 +1,210 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Conservative initial release binary-size ceilings.
+  # Tighten after measuring baseline v0.1 release builds on Windows and Linux.
+  MAX_BIN_BYTES_WINDOWS: "41943040" # 40 MiB
+  MAX_BIN_BYTES_LINUX: "52428800"   # 50 MiB
+
+jobs:
+  lint:
+    name: Lint & Metadata
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux build & validation dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            build-essential \
+            libfontconfig1-dev \
+            libfreetype-dev \
+            libxcb1-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            desktop-file-utils \
+            appstream
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Validate Linux desktop & AppStream metadata
+        run: |
+          desktop-file-validate packaging/linux/fastcsv.desktop
+          appstreamcli validate --no-net packaging/linux/io.github.mochi-cut.fastcsv.metainfo.xml
+
+      - name: Validate packaging shell scripts
+        run: |
+          bash -n packaging/linux/build-appimage.sh
+          if grep -q $'\r' packaging/linux/build-appimage.sh; then
+            echo "Error: packaging/linux/build-appimage.sh must use LF line endings" >&2
+            exit 1
+          fi
+
+  test:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            build-essential \
+            libfontconfig1-dev \
+            libfreetype-dev \
+            libxcb1-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run workspace test suite
+        run: cargo test --workspace --locked
+
+  release-check:
+    name: Release Build & Size Check (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            build-essential \
+            libfontconfig1-dev \
+            libfreetype-dev \
+            libxcb1-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release binary
+        run: cargo build --release --locked -p fastcsv
+
+      - name: Smoke test CLI & binary size (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bin = 'target\release\fastcsv.exe'
+          & $bin --version | Out-Host
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $bin --help | Out-Host
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $env:FASTCSV_MAX_BIN_BYTES = $env:MAX_BIN_BYTES_WINDOWS
+          cargo test -p fastcsv --release --test cli_and_size --locked -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $bytes = (Get-Item $bin).Length
+          $limit = [int64]$env:MAX_BIN_BYTES_WINDOWS
+          $mib = [math]::Round($bytes / 1MB, 2)
+          $limitMib = [math]::Round($limit / 1MB, 2)
+          $pct = [math]::Round(($bytes * 100.0) / $limit, 1)
+
+          @"
+          ### Binary Size Report (Windows release)
+
+          | Metric | Value |
+          | --- | --- |
+          | Binary | ``$bin`` |
+          | Size | **$mib MiB** ($bytes bytes) |
+          | Budget | $limitMib MiB ($limit bytes) |
+          | Utilization | $pct% |
+          "@ | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+
+          if ($bytes -gt $limit) {
+            throw "Binary size $bytes bytes exceeds limit $limit bytes"
+          }
+
+      - name: Smoke test CLI, binary size & shared libs (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN="target/release/fastcsv"
+          "$BIN" --version
+          "$BIN" --help
+
+          FASTCSV_MAX_BIN_BYTES="$MAX_BIN_BYTES_LINUX" \
+            cargo test -p fastcsv --release --test cli_and_size --locked -- --nocapture
+
+          BYTES="$(stat -c%s "$BIN")"
+          LIMIT="$MAX_BIN_BYTES_LINUX"
+          MIB="$(awk "BEGIN { printf \"%.2f\", $BYTES / 1048576 }")"
+          LIMIT_MIB="$(awk "BEGIN { printf \"%.2f\", $LIMIT / 1048576 }")"
+          PCT="$(awk "BEGIN { printf \"%.1f\", ($BYTES * 100.0) / $LIMIT }")"
+
+          {
+            echo "### Binary Size Report (Linux release)"
+            echo ""
+            echo "| Metric | Value |"
+            echo "| --- | --- |"
+            echo "| Binary | \`$BIN\` |"
+            echo "| Size | **${MIB} MiB** (${BYTES} bytes) |"
+            echo "| Budget | ${LIMIT_MIB} MiB (${LIMIT} bytes) |"
+            echo "| Utilization | ${PCT}% |"
+            echo ""
+            echo "<details><summary>Shared library dependencies (ldd)</summary>"
+            echo ""
+            echo '```text'
+            ldd "$BIN"
+            echo '```'
+            echo "</details>"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if (( BYTES > LIMIT )); then
+            echo "Error: binary size ${BYTES} bytes exceeds limit ${LIMIT} bytes" >&2
+            exit 1
+          fi

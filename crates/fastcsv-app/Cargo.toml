@@ -1,0 +1,79 @@
+[package]
+name = "fastcsv"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Fast GPU-accelerated native CSV and TSV editor"
+homepage = "https://github.com/mochi-cut/fastcsv"
+repository = "https://github.com/mochi-cut/fastcsv"
+
+[[bin]]
+name = "fastcsv"
+path = "src/main.rs"
+
+[dependencies]
+fastcsv-core.workspace = true
+gpui-kit.workspace = true
+anyhow.workspace = true
+log.workspace = true
+env_logger.workspace = true
+rust-i18n.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sys-locale.workspace = true
+dirs.workspace = true
+rfd.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[target.'cfg(windows)'.build-dependencies]
+embed-resource.workspace = true
+
+[package.metadata.deb]
+maintainer = "mochi-cut <noreply@github.com>"
+copyright = "2026, mochi-cut"
+extended-description = """\
+fastcsv is a GPU-accelerated native CSV and TSV editor built with Rust and GPUI. \
+It opens large files quickly with incremental background indexing, 2D virtualized \
+grid rendering, and lossless minimal-diff saving."""
+section = "editors"
+priority = "optional"
+depends = "$auto"
+assets = [
+    ["target/release/fastcsv", "usr/bin/fastcsv", "755"],
+    ["../../packaging/linux/fastcsv.desktop", "usr/share/applications/fastcsv.desktop", "644"],
+    ["../../packaging/linux/io.github.mochi-cut.fastcsv.metainfo.xml", "usr/share/metainfo/io.github.mochi-cut.fastcsv.metainfo.xml", "644"],
+    ["../../assets/icons/fastcsv-16.png", "usr/share/icons/hicolor/16x16/apps/fastcsv.png", "644"],
+    ["../../assets/icons/fastcsv-32.png", "usr/share/icons/hicolor/32x32/apps/fastcsv.png", "644"],
+    ["../../assets/icons/fastcsv-48.png", "usr/share/icons/hicolor/48x48/apps/fastcsv.png", "644"],
+    ["../../assets/icons/fastcsv-64.png", "usr/share/icons/hicolor/64x64/apps/fastcsv.png", "644"],
+    ["../../assets/icons/fastcsv-128.png", "usr/share/icons/hicolor/128x128/apps/fastcsv.png", "644"],
+    ["../../assets/icons/fastcsv-256.png", "usr/share/icons/hicolor/256x256/apps/fastcsv.png", "644"],
+    ["../../assets/icons/fastcsv-512.png", "usr/share/icons/hicolor/512x512/apps/fastcsv.png", "644"],
+]
+
+[package.metadata.generate-rpm]
+auto-req = "no"
+assets = [
+    { source = "target/release/fastcsv", dest = "/usr/bin/fastcsv", mode = "755" },
+    { source = "../../packaging/linux/fastcsv.desktop", dest = "/usr/share/applications/fastcsv.desktop", mode = "644" },
+    { source = "../../packaging/linux/io.github.mochi-cut.fastcsv.metainfo.xml", dest = "/usr/share/metainfo/io.github.mochi-cut.fastcsv.metainfo.xml", mode = "644" },
+    { source = "../../assets/icons/fastcsv-16.png", dest = "/usr/share/icons/hicolor/16x16/apps/fastcsv.png", mode = "644" },
+    { source = "../../assets/icons/fastcsv-32.png", dest = "/usr/share/icons/hicolor/32x32/apps/fastcsv.png", mode = "644" },
+    { source = "../../assets/icons/fastcsv-48.png", dest = "/usr/share/icons/hicolor/48x48/apps/fastcsv.png", mode = "644" },
+    { source = "../../assets/icons/fastcsv-64.png", dest = "/usr/share/icons/hicolor/64x64/apps/fastcsv.png", mode = "644" },
+    { source = "../../assets/icons/fastcsv-128.png", dest = "/usr/share/icons/hicolor/128x128/apps/fastcsv.png", mode = "644" },
+    { source = "../../assets/icons/fastcsv-256.png", dest = "/usr/share/icons/hicolor/256x256/apps/fastcsv.png", mode = "644" },
+    { source = "../../assets/icons/fastcsv-512.png", dest = "/usr/share/icons/hicolor/512x512/apps/fastcsv.png", mode = "644" },
+]
+
+[package.metadata.generate-rpm.requires]
+fontconfig = "*"
+freetype = "*"
+libxcb = "*"
+libxkbcommon = "*"
+libxkbcommon-x11 = "*"

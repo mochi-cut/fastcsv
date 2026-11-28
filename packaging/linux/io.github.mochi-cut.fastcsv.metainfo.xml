@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.mochi-cut.fastcsv</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT OR Apache-2.0</project_license>
+
+  <name>fastcsv</name>
+  <summary>Fast native CSV and TSV editor</summary>
+  <summary xml:lang="ja">高速なネイティブ CSV / TSV エディタ</summary>
+
+  <developer id="io.github.mochi-cut">
+    <name>mochi-cut</name>
+  </developer>
+
+  <description>
+    <p>
+      fastcsv is a GPU-accelerated native CSV and TSV editor built with Rust and GPUI.
+      It opens large files quickly with background row indexing, 2D virtualized grid rendering,
+      and lossless minimal-diff saving.
+    </p>
+    <ul>
+      <li>Fast startup and smooth scrolling on million-row CSV and TSV files</li>
+      <li>Minimal-diff saving that preserves original formatting, quotes, delimiters, and line endings</li>
+      <li>Automatic dialect and encoding detection (UTF-8, UTF-8 BOM, Shift_JIS)</li>
+      <li>Excel and Google Sheets-inspired keyboard shortcuts, IME support, and multi-tab workspace</li>
+      <li>Fast background regex search and replace, undo history preserved across saves, and dark/light themes</li>
+    </ul>
+  </description>
+
+  <launchable type="desktop-id">fastcsv.desktop</launchable>
+
+  <url type="homepage">https://github.com/mochi-cut/fastcsv</url>
+  <url type="bugtracker">https://github.com/mochi-cut/fastcsv/issues</url>
+  <url type="vcs-browser">https://github.com/mochi-cut/fastcsv</url>
+
+  <provides>
+    <binary>fastcsv</binary>
+    <mediatype>text/csv</mediatype>
+    <mediatype>text/tab-separated-values</mediatype>
+  </provides>
+
+  <categories>
+    <category>Office</category>
+    <category>Spreadsheet</category>
+    <category>Utility</category>
+  </categories>
+
+  <keywords>
+    <keyword>csv</keyword>
+    <keyword>tsv</keyword>
+    <keyword>spreadsheet</keyword>
+    <keyword>table</keyword>
+    <keyword>editor</keyword>
+  </keywords>
+
+  <content_rating type="oars-1.1" />
+
+  <releases>
+    <release version="0.1.0" date="2026-11-27">
+      <description>
+        <p>Initial release of fastcsv for Windows and Linux.</p>
+      </description>
+    </release>
+  </releases>
+</component>

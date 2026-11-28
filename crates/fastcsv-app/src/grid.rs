@@ -1,0 +1,1215 @@
+//! Custom GPUI element rendering only visible cells directly (avoiding per-cell div layout).
+
+use std::rc::Rc;
+
+use fastcsv_core::{CellPos, CellRange, Snapshot};
+use gpui_kit::*;
+
+use crate::{
+    editor::{ContextTarget, CsvEditor, Drag, EditTarget, parse_number},
+    palette::Palette,
+};
+
+/// Unscaled (100% zoom) grid metrics in logical pixels.
+pub struct Metrics;
+
+impl Metrics {
+    pub const ROW_HEIGHT: f32 = 24.;
+    pub const HEADER_HEIGHT: f32 = 26.;
+    pub const SCROLLBAR: f32 = 12.;
+    pub const CELL_PAD: f32 = 6.;
+    pub const MIN_COL: f32 = 48.;
+    pub const MAX_COL: f32 = 360.;
+    pub const RESIZE_MIN: f32 = 24.;
+    pub const FONT_SIZE: f32 = 13.;
+    pub const MAX_CELL_CHARS: usize = 300;
+    const MIN_THUMB: f32 = 24.;
+    /// Gap between a scrollbar thumb and every edge of its track.
+    const THUMB_INSET: f32 = 2.;
+    /// Half-width (px) of the column-resize grab zone on each side of a divider.
+    const RESIZE_GRIP: f32 = 4.;
+    /// Pointer travel (px) before a selected header press becomes a reorder drag.
+    const MOVE_THRESHOLD: f32 = 4.;
+}
+
+/// Zoom-scaled metrics rounded to integer pixels for crisp grid lines; scrollbars and resize grips stay unscaled.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Scale {
+    pub zoom: f32,
+    pub row_h: f32,
+    pub header_h: f32,
+    pub font_size: f32,
+    pub pad: f32,
+}
+
+impl Scale {
+    pub fn new(zoom: f32) -> Self {
+        Self {
+            zoom,
+            row_h: (Metrics::ROW_HEIGHT * zoom).round(),
+            header_h: (Metrics::HEADER_HEIGHT * zoom).round(),
+            font_size: Metrics::FONT_SIZE * zoom,
+            pad: (Metrics::CELL_PAD * zoom).round(),
+        }
+    }
+
+    pub fn width(&self, base: f32) -> f32 {
+        (base * self.zoom).round().max(1.)
+    }
+
+    pub fn gutter_width(&self, snap: &Snapshot) -> f32 {
+        let last_line = snap.row_count() + snap.has_header() as usize;
+        let digits = last_line.max(1).ilog10() + 1;
+        ((digits as f32 * 8. + 18.).max(44.) * self.zoom).round()
+    }
+}
+
+pub struct GridElement {
+    editor: Entity<CsvEditor>,
+}
+
+impl GridElement {
+    pub fn new(editor: Entity<CsvEditor>) -> Self {
+        Self { editor }
+    }
+}
+
+#[derive(Clone)]
+struct Geometry {
+    body: Bounds<Pixels>,
+    header: Bounds<Pixels>,
+    gutter: Bounds<Pixels>,
+    corner: Bounds<Pixels>,
+    v_track: Bounds<Pixels>,
+    h_track: Bounds<Pixels>,
+    col_x: Rc<[f32]>,
+    scroll_x: f32,
+    scroll_y: f64,
+    row_h: f32,
+    rows: usize,
+    cols: usize,
+    max_scroll_x: f32,
+    max_scroll_y: f64,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Hit {
+    Cell(CellPos),
+    ColHeader(usize),
+    ColResize(usize),
+    RowHeader(usize),
+    Corner,
+    Empty,
+    VScrollbar,
+    HScrollbar,
+}
+
+impl Geometry {
+    fn with_scroll(&self, x: f32, y: f64) -> Self {
+        Self { scroll_x: x, scroll_y: y, ..self.clone() }
+    }
+
+    fn row_at(&self, y: Pixels) -> usize {
+        let local = f64::from(y - self.body.top()) + self.scroll_y;
+        ((local / self.row_h as f64).max(0.) as usize).min(self.rows.saturating_sub(1))
+    }
+
+    fn col_at(&self, x: Pixels) -> usize {
+        let local = f32::from(x - self.body.left()) + self.scroll_x;
+        let i = self.col_x.partition_point(|&cx| cx <= local);
+        i.saturating_sub(1).min(self.cols.saturating_sub(1))
+    }
+
+    fn cell_at(&self, p: Point<Pixels>) -> CellPos {
+        CellPos::new(self.row_at(p.y), self.col_at(p.x))
+    }
+
+    fn row_hit(&self, y: Pixels) -> Option<usize> {
+        let local = f64::from(y - self.body.top()) + self.scroll_y;
+        let row = (local / self.row_h as f64).floor();
+        (row >= 0. && (row as usize) < self.rows).then_some(row as usize)
+    }
+
+    fn col_hit(&self, x: Pixels) -> Option<usize> {
+        let local = f32::from(x - self.body.left()) + self.scroll_x;
+        if local < 0. || local >= *self.col_x.last().unwrap_or(&0.) {
+            return None;
+        }
+        let i = self.col_x.partition_point(|&cx| cx <= local);
+        (1..=self.cols).contains(&i).then(|| i - 1)
+    }
+
+    fn row_boundary_at(&self, y: Pixels) -> usize {
+        let local = f64::from(y - self.body.top()) + self.scroll_y;
+        ((local / self.row_h as f64).round().max(0.) as usize).min(self.rows)
+    }
+
+    fn col_boundary_at(&self, x: Pixels) -> usize {
+        let local = f32::from(x - self.body.left()) + self.scroll_x;
+        let i = self.col_x.partition_point(|&cx| cx <= local).min(self.cols);
+        if i == 0 {
+            return 0;
+        }
+        if local - self.col_x[i - 1] <= self.col_x[i] - local { i - 1 } else { i }
+    }
+
+    fn resize_handle_at(&self, p: Point<Pixels>) -> Option<usize> {
+        if p.y < self.header.top() || p.y > self.header.bottom() || p.x < self.body.left() {
+            return None;
+        }
+        self.visible_cols()
+            .map(|c| (c, (f32::from(p.x) - f32::from(self.col_left(c + 1))).abs()))
+            .filter(|(_, d)| *d <= Metrics::RESIZE_GRIP)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(c, _)| c)
+    }
+
+    fn hit(&self, p: Point<Pixels>) -> Option<Hit> {
+        if self.v_track.contains(&p) {
+            Some(Hit::VScrollbar)
+        } else if self.h_track.contains(&p) {
+            Some(Hit::HScrollbar)
+        } else if self.corner.contains(&p) {
+            Some(Hit::Corner)
+        } else if let Some(c) = self.resize_handle_at(p) {
+            Some(Hit::ColResize(c))
+        } else if self.header.contains(&p) {
+            Some(self.col_hit(p.x).map_or(Hit::Empty, Hit::ColHeader))
+        } else if self.gutter.contains(&p) {
+            Some(self.row_hit(p.y).map_or(Hit::Empty, Hit::RowHeader))
+        } else if self.body.contains(&p) {
+            Some(match (self.row_hit(p.y), self.col_hit(p.x)) {
+                (Some(row), Some(col)) => Hit::Cell(CellPos::new(row, col)),
+                _ => Hit::Empty,
+            })
+        } else {
+            None
+        }
+    }
+
+    fn row_top(&self, row: usize) -> Pixels {
+        self.body.top() + px((row as f64 * self.row_h as f64 - self.scroll_y) as f32)
+    }
+
+    fn col_left(&self, col: usize) -> Pixels {
+        self.body.left() + px(self.col_x[col] - self.scroll_x)
+    }
+
+    fn cell_bounds(&self, pos: CellPos) -> Bounds<Pixels> {
+        Bounds::from_corners(
+            point(self.col_left(pos.col), self.row_top(pos.row)),
+            point(self.col_left(pos.col + 1), self.row_top(pos.row) + px(self.row_h)),
+        )
+    }
+
+    fn visible_rows(&self) -> std::ops::Range<usize> {
+        let h = self.row_h as f64;
+        let first = (self.scroll_y / h).floor() as usize;
+        let last = ((self.scroll_y + f64::from(self.body.size.height)) / h).ceil() as usize;
+        first.min(self.rows)..last.min(self.rows)
+    }
+
+    fn visible_cols(&self) -> std::ops::Range<usize> {
+        if self.cols == 0 {
+            return 0..0;
+        }
+        let left = self.scroll_x;
+        let right = left + f32::from(self.body.size.width);
+        let first = self.col_x.partition_point(|&x| x <= left).saturating_sub(1);
+        let last = self.col_x.partition_point(|&x| x < right);
+        first.min(self.cols)..last.min(self.cols)
+    }
+
+    /// The part of each track a thumb travels in, inset so the pill never touches the grid or window edges.
+    fn v_rail(&self) -> Bounds<Pixels> {
+        self.v_track.dilate(-px(Metrics::THUMB_INSET))
+    }
+
+    fn h_rail(&self) -> Bounds<Pixels> {
+        self.h_track.dilate(-px(Metrics::THUMB_INSET))
+    }
+
+    fn v_thumb(&self) -> Option<Bounds<Pixels>> {
+        if self.max_scroll_y <= 0. {
+            return None;
+        }
+        let rail = self.v_rail();
+        let track = f64::from(rail.size.height);
+        let content = self.rows as f64 * self.row_h as f64;
+        let view = f64::from(self.body.size.height);
+        let len = (track * view / content.max(1.)).max(Metrics::MIN_THUMB as f64).min(track);
+        let top = (track - len) * (self.scroll_y / self.max_scroll_y);
+        Some(Bounds::new(point(rail.left(), rail.top() + px(top as f32)), size(rail.size.width, px(len as f32))))
+    }
+
+    fn h_thumb(&self) -> Option<Bounds<Pixels>> {
+        if self.max_scroll_x <= 0. {
+            return None;
+        }
+        let rail = self.h_rail();
+        let track = f32::from(rail.size.width);
+        let content = *self.col_x.last().unwrap_or(&1.);
+        let view = f32::from(self.body.size.width);
+        let len = (track * view / content.max(1.)).max(Metrics::MIN_THUMB).min(track);
+        let left = (track - len) * (self.scroll_x / self.max_scroll_x);
+        Some(Bounds::new(point(rail.left() + px(left), rail.top()), size(px(len), rail.size.height)))
+    }
+
+    fn scroll_y_for_thumb(&self, thumb_top: Pixels) -> f64 {
+        let Some(thumb) = self.v_thumb() else { return 0. };
+        let rail = self.v_rail();
+        let free = f64::from(rail.size.height - thumb.size.height);
+        if free <= 0. {
+            return 0.;
+        }
+        (f64::from(thumb_top - rail.top()) / free).clamp(0., 1.) * self.max_scroll_y
+    }
+
+    fn scroll_x_for_thumb(&self, thumb_left: Pixels) -> f32 {
+        let Some(thumb) = self.h_thumb() else { return 0. };
+        let rail = self.h_rail();
+        let free = f32::from(rail.size.width - thumb.size.width);
+        if free <= 0. {
+            return 0.;
+        }
+        (f32::from(thumb_left - rail.left()) / free).clamp(0., 1.) * self.max_scroll_x
+    }
+}
+
+struct TextPaint {
+    line: ShapedLine,
+    origin: Point<Pixels>,
+    clip: Bounds<Pixels>,
+}
+
+pub struct GridPrepaint {
+    geo: Geometry,
+    scale: Scale,
+    hitbox: Hitbox,
+    grab_zones: Vec<Hitbox>,
+    resize_hitboxes: Vec<Hitbox>,
+    /// Vertical then horizontal scrollbar thumb, when that axis scrolls.
+    thumb_hitboxes: [Option<Hitbox>; 2],
+    cells: Vec<TextPaint>,
+    edited: Vec<Bounds<Pixels>>,
+    matches: Vec<(Bounds<Pixels>, bool)>,
+    v_lines: Vec<Bounds<Pixels>>,
+    headers: Vec<TextPaint>,
+    row_labels: Vec<TextPaint>,
+    corner_label: Option<TextPaint>,
+    full_cols: bool,
+    full_rows: bool,
+}
+
+pub(crate) fn display_text(value: &str) -> SharedString {
+    let needs_fix = value.len() > Metrics::MAX_CELL_CHARS || value.bytes().any(|b| b < 0x20);
+    if !needs_fix {
+        return SharedString::from(value.to_string());
+    }
+    let mut out = String::with_capacity(value.len().min(Metrics::MAX_CELL_CHARS * 3));
+    for (i, ch) in value.chars().enumerate() {
+        if i >= Metrics::MAX_CELL_CHARS {
+            out.push('…');
+            break;
+        }
+        match ch {
+            '\r' => {}
+            '\n' => out.push('↵'),
+            '\t' => out.push('→'),
+            c if c.is_control() => out.push('·'),
+            c => out.push(c),
+        }
+    }
+    out.into()
+}
+
+pub(crate) fn column_letter(mut col: usize) -> String {
+    let mut s = Vec::new();
+    loop {
+        s.push(b'A' + (col % 26) as u8);
+        if col < 26 {
+            break;
+        }
+        col = col / 26 - 1;
+    }
+    s.reverse();
+    String::from_utf8(s).unwrap()
+}
+
+impl Element for GridElement {
+    type RequestLayoutState = ();
+    type PrepaintState = GridPrepaint;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let mut style = Style::default();
+        style.size.width = relative(1.).into();
+        style.size.height = relative(1.).into();
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        // Update body size before clamping scroll offsets for this frame.
+        let scale = self.editor.read(cx).scale;
+        let gutter_w = px(scale.gutter_width(self.editor.read(cx).document()));
+        let sb = px(Metrics::SCROLLBAR);
+        let header_h = px(scale.header_h);
+        let body = Bounds::from_corners(
+            point(bounds.left() + gutter_w, bounds.top() + header_h),
+            point(bounds.right() - sb, bounds.bottom() - sb),
+        );
+        self.editor.update(cx, |ed, _| {
+            ed.body_size = size(f32::from(body.size.width).max(1.), f32::from(body.size.height).max(1.));
+            ed.set_scroll(ed.scroll_x, ed.scroll_y);
+        });
+
+        let ed = self.editor.read(cx);
+        let doc = ed.document();
+        let (max_scroll_x, max_scroll_y) = ed.max_scroll();
+        let geo = Geometry {
+            body,
+            header: Bounds::from_corners(point(body.left(), bounds.top()), point(body.right(), body.top())),
+            gutter: Bounds::from_corners(point(bounds.left(), body.top()), point(body.left(), body.bottom())),
+            corner: Bounds::from_corners(bounds.origin, point(body.left(), body.top())),
+            v_track: Bounds::from_corners(point(body.right(), body.top()), point(bounds.right(), body.bottom())),
+            h_track: Bounds::from_corners(point(body.left(), body.bottom()), point(body.right(), bounds.bottom())),
+            col_x: ed.col_x.clone(),
+            scroll_x: ed.scroll_x,
+            scroll_y: ed.scroll_y,
+            row_h: scale.row_h,
+            rows: doc.row_count(),
+            cols: doc.col_count(),
+            max_scroll_x,
+            max_scroll_y,
+        };
+
+        let palette = Palette::of(cx);
+        let font = window.text_style().font();
+        let font_size = px(scale.font_size);
+        let shape = |text: SharedString, color: Hsla, bold: bool, window: &mut Window| {
+            let mut font = font.clone();
+            if bold {
+                font.weight = FontWeight::SEMIBOLD;
+            }
+            let run =
+                TextRun { len: text.len(), font, color, background_color: None, underline: None, strikethrough: None };
+            window.text_system().shape_line(text, font_size, &[run], None)
+        };
+        let pad = px(scale.pad);
+        let row_h = px(scale.row_h);
+
+        let row_range = geo.visible_rows();
+        let col_range = geo.visible_cols();
+        let ncols = col_range.len();
+        let (editing_cell, editing_header) = match ed.editing_target() {
+            Some(EditTarget::Cell(p)) => (Some(p), None),
+            Some(EditTarget::Header(c)) => (None, Some(c)),
+            None => (None, None),
+        };
+        let mut cells = Vec::with_capacity(row_range.len() * ncols);
+        let mut edited = Vec::new();
+        let mut v_lines = Vec::with_capacity(row_range.len() * ncols);
+        for r in row_range.clone() {
+            let row = doc.row(r);
+            let values: Vec<_> = col_range.clone().map(|c| row.cell(c)).collect();
+            // Skip vertical borders covered by overflowing text.
+            let mut covered = vec![false; ncols];
+            for (i, c) in col_range.clone().enumerate() {
+                let pos = CellPos::new(r, c);
+                let cell = geo.cell_bounds(pos);
+                if doc.is_unsaved_cell(&row, c) {
+                    edited.push(cell);
+                }
+                if editing_cell == Some(pos) || values[i].is_empty() {
+                    continue;
+                }
+                let numeric = parse_number(&values[i]).is_some();
+                let line = shape(display_text(&values[i]), palette.foreground, false, window);
+                let mut clip_right = cell.right() - px(1.);
+                if !numeric && line.width > cell.size.width - pad * 2. {
+                    let mut j = i + 1;
+                    while j < ncols
+                        && values[j].is_empty()
+                        && editing_cell != Some(CellPos::new(r, col_range.start + j))
+                    {
+                        j += 1;
+                    }
+                    let text_end = cell.left() + pad + line.width;
+                    let limit = if j < ncols { geo.col_left(col_range.start + j) - px(1.) } else { geo.body.right() };
+                    clip_right = limit.min(text_end + pad).max(clip_right);
+                    let mut m = i;
+                    while m + 1 < j && geo.col_left(col_range.start + m + 1) < text_end {
+                        covered[m] = true;
+                        m += 1;
+                    }
+                }
+                let x = if numeric { cell.right() - pad - line.width } else { cell.left() + pad };
+                cells.push(TextPaint {
+                    origin: point(x.max(cell.left() + pad), cell.top()),
+                    clip: Bounds::from_corners(
+                        point(cell.left() + px(1.), cell.top()),
+                        point(clip_right, cell.bottom()),
+                    ),
+                    line,
+                });
+            }
+            let top = geo.row_top(r);
+            for (i, c) in col_range.clone().enumerate() {
+                if !covered[i] {
+                    v_lines.push(Bounds::new(point(geo.col_left(c + 1) - px(1.), top), size(px(1.), row_h)));
+                }
+            }
+        }
+
+        let selection = ed.selection;
+        let highlights = ed.search_highlights();
+        let mut matches = Vec::new();
+        if !highlights.is_empty() && !row_range.is_empty() {
+            let first = highlights.partition_point(|p| p.row < row_range.start);
+            for p in &highlights[first..] {
+                if p.row >= row_range.end {
+                    break;
+                }
+                if col_range.contains(&p.col) {
+                    matches.push((geo.cell_bounds(*p), *p == selection.active()));
+                }
+            }
+        }
+
+        let range = selection.range();
+        let full_cols = ed.full_cols_selected();
+        let full_rows = ed.full_rows_selected();
+        let has_header = doc.has_header();
+        let mut headers = Vec::with_capacity(ncols);
+        for c in col_range.clone() {
+            if editing_header == Some(c) {
+                continue;
+            }
+            let left = geo.col_left(c);
+            let right = geo.col_left(c + 1);
+            let strong = full_cols && range.cols().contains(&c);
+            let name = doc.header_name(c);
+            let line = if name.is_empty() {
+                let color = if strong { palette.header_selected_foreground } else { palette.muted_foreground };
+                shape(column_letter(c).into(), color, false, window)
+            } else {
+                let color = if strong { palette.header_selected_foreground } else { palette.header_foreground };
+                shape(display_text(&name), color, true, window)
+            };
+            headers.push(TextPaint {
+                origin: point(left + pad, geo.header.top()),
+                clip: Bounds::from_corners(point(left, geo.header.top()), point(right - px(1.), geo.header.bottom())),
+                line,
+            });
+        }
+        let mut row_labels = Vec::with_capacity(row_range.len());
+        for r in row_range {
+            let top = geo.row_top(r);
+            let strong = full_rows && range.rows().contains(&r);
+            let color = if strong { palette.header_selected_foreground } else { palette.muted_foreground };
+            let line = shape(doc.line_of(r).to_string().into(), color, false, window);
+            row_labels.push(TextPaint {
+                origin: point(geo.gutter.right() - pad - line.width, top),
+                clip: Bounds::from_corners(point(geo.gutter.left(), top), point(geo.gutter.right(), top + row_h)),
+                line,
+            });
+        }
+        // Header occupies file line 1.
+        let corner_label = has_header.then(|| {
+            let line = shape("1".into(), palette.muted_foreground, false, window);
+            TextPaint { origin: point(geo.corner.right() - pad - line.width, geo.corner.top()), clip: geo.corner, line }
+        });
+
+        let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+        let mut grab_zones = Vec::new();
+        if ed.whole_columns_selected() {
+            let x0 = geo.col_left(range.start.col).max(geo.header.left());
+            let x1 = geo.col_left(range.end.col + 1).min(geo.header.right());
+            if x1 > x0 {
+                let zone = Bounds::from_corners(point(x0, geo.header.top()), point(x1, geo.header.bottom()));
+                grab_zones.push(window.insert_hitbox(zone, HitboxBehavior::Normal));
+            }
+        }
+        if ed.whole_rows_selected() {
+            let y0 = geo.row_top(range.start.row).max(geo.gutter.top());
+            let y1 = geo.row_top(range.end.row + 1).min(geo.gutter.bottom());
+            if y1 > y0 {
+                let zone = Bounds::from_corners(point(geo.gutter.left(), y0), point(geo.gutter.right(), y1));
+                grab_zones.push(window.insert_hitbox(zone, HitboxBehavior::Normal));
+            }
+        }
+        let resize_hitboxes = geo
+            .visible_cols()
+            .map(|c| {
+                let x = geo.col_left(c + 1);
+                let grip = px(Metrics::RESIZE_GRIP);
+                window.insert_hitbox(
+                    Bounds::from_corners(point(x - grip, geo.header.top()), point(x + grip, geo.header.bottom())),
+                    HitboxBehavior::Normal,
+                )
+            })
+            .collect();
+        let thumb_hitboxes =
+            [geo.v_thumb(), geo.h_thumb()].map(|t| t.map(|b| window.insert_hitbox(b, HitboxBehavior::Normal)));
+        GridPrepaint {
+            geo,
+            scale,
+            hitbox,
+            grab_zones,
+            resize_hitboxes,
+            thumb_hitboxes,
+            cells,
+            edited,
+            matches,
+            v_lines,
+            headers,
+            row_labels,
+            corner_label,
+            full_cols,
+            full_rows,
+        }
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut Self::RequestLayoutState,
+        state: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let palette = Palette::of(cx);
+        let geo = state.geo.clone();
+        let (selection, editing, focus, drag) = {
+            let ed = self.editor.read(cx);
+            (ed.selection, ed.is_editing(), ed.focus_handle(cx), ed.drag)
+        };
+        let has_cells = geo.rows > 0 && geo.cols > 0;
+        let row_h = px(state.scale.row_h);
+        let header_h = px(state.scale.header_h);
+        let line_color = palette.grid_line;
+        let range = selection.range();
+        let selection_bounds = || {
+            Bounds::from_corners(
+                point(geo.col_left(range.start.col), geo.row_top(range.start.row)),
+                point(geo.col_left(range.end.col + 1), geo.row_top(range.end.row) + row_h),
+            )
+        };
+
+        window.with_content_mask(Some(ContentMask { bounds: geo.body }), |window| {
+            for b in &state.edited {
+                window.paint_quad(fill(*b, palette.unsaved_cell));
+            }
+            for (b, current) in &state.matches {
+                window.paint_quad(fill(*b, if *current { palette.search_current } else { palette.search_match }));
+            }
+            if has_cells {
+                window.paint_quad(fill(selection_bounds(), palette.selection));
+            }
+
+            let rows = geo.visible_rows();
+            let cols = geo.visible_cols();
+            let right = geo.col_left(cols.end.min(geo.cols)).min(geo.body.right());
+            for r in rows {
+                let y = geo.row_top(r) + row_h - px(1.);
+                window.paint_quad(fill(
+                    Bounds::new(point(geo.body.left(), y), size(right - geo.body.left(), px(1.))),
+                    line_color,
+                ));
+            }
+            for b in &state.v_lines {
+                window.paint_quad(fill(*b, line_color));
+            }
+
+            for t in &state.cells {
+                window.with_content_mask(Some(ContentMask { bounds: t.clip }), |window| {
+                    let _ = t.line.paint(t.origin, row_h, TextAlign::Left, None, window, cx);
+                });
+            }
+
+            if has_cells {
+                if !range.is_single() {
+                    window.paint_quad(outline(selection_bounds(), palette.selection_border, BorderStyle::Solid));
+                }
+                let active = geo.cell_bounds(selection.active());
+                window.paint_quad(quad(
+                    active,
+                    px(0.),
+                    transparent_black(),
+                    px(2.),
+                    palette.active_cell,
+                    BorderStyle::Solid,
+                ));
+            }
+        });
+
+        window.paint_quad(fill(geo.header, palette.header_background));
+        window.with_content_mask(Some(ContentMask { bounds: geo.header }), |window| {
+            if has_cells {
+                let x0 = geo.col_left(range.start.col);
+                let x1 = geo.col_left(range.end.col + 1);
+                window.paint_quad(fill(
+                    Bounds::from_corners(point(x0, geo.header.top()), point(x1, geo.header.bottom())),
+                    if state.full_cols { palette.header_selected } else { palette.header_highlight },
+                ));
+            }
+            for c in geo.visible_cols() {
+                let x = geo.col_left(c + 1) - px(1.);
+                window.paint_quad(fill(
+                    Bounds::new(point(x, geo.header.top()), size(px(1.), geo.header.size.height)),
+                    palette.border,
+                ));
+            }
+            for t in &state.headers {
+                window.with_content_mask(Some(ContentMask { bounds: t.clip }), |window| {
+                    let _ = t.line.paint(t.origin, header_h, TextAlign::Left, None, window, cx);
+                });
+            }
+        });
+        window.paint_quad(fill(
+            Bounds::new(point(bounds.left(), geo.header.bottom() - px(1.)), size(bounds.size.width, px(1.))),
+            palette.border,
+        ));
+
+        window.paint_quad(fill(geo.gutter, palette.header_background));
+        window.with_content_mask(Some(ContentMask { bounds: geo.gutter }), |window| {
+            if has_cells {
+                let y0 = geo.row_top(range.start.row);
+                let y1 = geo.row_top(range.end.row) + row_h;
+                window.paint_quad(fill(
+                    Bounds::from_corners(point(geo.gutter.left(), y0), point(geo.gutter.right(), y1)),
+                    if state.full_rows { palette.header_selected } else { palette.header_highlight },
+                ));
+            }
+            // Row dividers mirror the column dividers drawn in the header.
+            for r in geo.visible_rows() {
+                let y = geo.row_top(r) + row_h - px(1.);
+                window.paint_quad(fill(
+                    Bounds::new(point(geo.gutter.left(), y), size(geo.gutter.size.width, px(1.))),
+                    palette.border,
+                ));
+            }
+            for t in &state.row_labels {
+                let _ = t.line.paint(t.origin, row_h, TextAlign::Left, None, window, cx);
+            }
+        });
+        window.paint_quad(fill(
+            Bounds::new(
+                point(geo.gutter.right() - px(1.), bounds.top()),
+                size(px(1.), geo.gutter.bottom() - bounds.top()),
+            ),
+            palette.border,
+        ));
+        window.paint_quad(fill(
+            Bounds::from_corners(geo.corner.origin, point(geo.corner.right() - px(1.), geo.corner.bottom() - px(1.))),
+            palette.header_background,
+        ));
+        if let Some(t) = &state.corner_label {
+            let _ = t.line.paint(t.origin, header_h, TextAlign::Left, None, window, cx);
+        }
+
+        paint_move_feedback(&geo, drag, range, &palette, window);
+
+        // Tracks stay unpainted so they blend into the background; only the pill-shaped thumbs show.
+        let thumbs = [
+            (geo.v_thumb(), matches!(drag, Some(Drag::VThumb { .. }))),
+            (geo.h_thumb(), matches!(drag, Some(Drag::HThumb { .. }))),
+        ];
+        let mut thumbs_hovered = [false; 2];
+        for (i, ((thumb, dragging), hitbox)) in thumbs.into_iter().zip(&state.thumb_hitboxes).enumerate() {
+            let Some(thumb) = thumb else { continue };
+            thumbs_hovered[i] = hitbox.as_ref().is_some_and(|h| h.is_hovered(window));
+            let color =
+                if thumbs_hovered[i] || dragging { palette.scrollbar_thumb_hover } else { palette.scrollbar_thumb };
+            let radius = thumb.size.width.min(thumb.size.height) / 2.;
+            window.paint_quad(fill(thumb, color).corner_radii(radius));
+        }
+        // Repaint when the pointer enters or leaves a thumb so the hover color follows it.
+        window.on_mouse_event({
+            let hitboxes = state.thumb_hitboxes.clone();
+            let view = window.current_view();
+            move |_: &MouseMoveEvent, phase, window, cx| {
+                let changed = hitboxes
+                    .iter()
+                    .zip(thumbs_hovered)
+                    .any(|(h, was)| h.as_ref().is_some_and(|h| h.is_hovered(window)) != was);
+                if phase == DispatchPhase::Capture && changed {
+                    cx.notify(view);
+                }
+            }
+        });
+
+        // Later cursor hitboxes win, so resize handles override header grab zones.
+        for hitbox in &state.grab_zones {
+            window.set_cursor_style(CursorStyle::OpenHand, hitbox);
+        }
+        for hitbox in &state.resize_hitboxes {
+            window.set_cursor_style(CursorStyle::ResizeLeftRight, hitbox);
+        }
+        match drag {
+            Some(Drag::ResizeCol { .. }) => window.set_window_cursor_style(CursorStyle::ResizeLeftRight),
+            Some(Drag::MoveRows { target: Some(_), .. } | Drag::MoveCols { target: Some(_), .. }) => {
+                window.set_window_cursor_style(CursorStyle::ClosedHand)
+            }
+            _ => {}
+        }
+
+        // Handle direct typing and IME while navigating the grid.
+        if !editing {
+            window.handle_input(&focus, ElementInputHandler::new(bounds, self.editor.clone()), cx);
+        }
+
+        self.register_mouse_handlers(state, window);
+    }
+}
+
+fn paint_move_feedback(geo: &Geometry, drag: Option<Drag>, range: CellRange, palette: &Palette, window: &mut Window) {
+    let line = px(3.);
+    match drag {
+        Some(Drag::MoveCols { offset, pos, target: Some(target), .. }) => {
+            let area = Bounds::from_corners(point(geo.body.left(), geo.header.top()), geo.body.bottom_right());
+            window.with_content_mask(Some(ContentMask { bounds: area }), |window| {
+                let width = geo.col_left(range.end.col + 1) - geo.col_left(range.start.col);
+                let ghost = Bounds::new(point(px(pos - offset), area.top()), size(width, area.size.height));
+                window.paint_quad(fill(ghost, palette.drag_ghost));
+                window.paint_quad(outline(ghost, palette.selection_border, BorderStyle::Solid));
+                if target < range.start.col || target > range.end.col + 1 {
+                    let x = geo.col_left(target) - line / 2.;
+                    window.paint_quad(fill(
+                        Bounds::new(point(x, area.top()), size(line, area.size.height)),
+                        palette.active_cell,
+                    ));
+                }
+            });
+        }
+        Some(Drag::MoveRows { offset, pos, target: Some(target), .. }) => {
+            let area = Bounds::from_corners(point(geo.gutter.left(), geo.body.top()), geo.body.bottom_right());
+            window.with_content_mask(Some(ContentMask { bounds: area }), |window| {
+                let height = geo.row_top(range.end.row + 1) - geo.row_top(range.start.row);
+                let ghost = Bounds::new(point(area.left(), px(pos - offset)), size(area.size.width, height));
+                window.paint_quad(fill(ghost, palette.drag_ghost));
+                window.paint_quad(outline(ghost, palette.selection_border, BorderStyle::Solid));
+                if target < range.start.row || target > range.end.row + 1 {
+                    let y = geo.row_top(target) - line / 2.;
+                    window.paint_quad(fill(
+                        Bounds::new(point(area.left(), y), size(area.size.width, line)),
+                        palette.active_cell,
+                    ));
+                }
+            });
+        }
+        _ => {}
+    }
+}
+
+impl GridElement {
+    fn register_mouse_handlers(&self, state: &GridPrepaint, window: &mut Window) {
+        let geo = state.geo.clone();
+        let hitbox = state.hitbox.clone();
+
+        window.on_mouse_event({
+            let editor = self.editor.clone();
+            let geo = geo.clone();
+            let hitbox = hitbox.clone();
+            move |ev: &MouseDownEvent, phase, window, cx| {
+                if phase != DispatchPhase::Bubble || ev.button != MouseButton::Left || !hitbox.is_hovered(window) {
+                    return;
+                }
+                let Some(hit) = geo.hit(ev.position) else { return };
+                let extend = ev.modifiers.shift;
+                let double = ev.click_count >= 2;
+                editor.update(cx, |ed, cx| {
+                    match hit {
+                        Hit::Cell(pos) => {
+                            ed.select_cell(pos, extend, window, cx);
+                            ed.drag = Some(Drag::Cells);
+                            if double {
+                                ed.drag = None;
+                                ed.edit_active(window, cx);
+                            }
+                        }
+                        Hit::Empty => {
+                            // Empty-area clicks commit edits without selecting a nearby cell.
+                            ed.finish_editing(window, cx);
+                            ed.drag = None;
+                        }
+                        Hit::ColResize(c) => {
+                            ed.finish_editing(window, cx);
+                            if double {
+                                ed.drag = None;
+                                ed.autofit_cols(c..c + 1, window, cx);
+                            } else {
+                                ed.drag = Some(Drag::ResizeCol {
+                                    col: c,
+                                    start_x: f32::from(ev.position.x),
+                                    start_width: ed.col_width(c),
+                                });
+                            }
+                        }
+                        Hit::ColHeader(c) => {
+                            if double && ed.document().has_header() {
+                                ed.drag = None;
+                                ed.start_header_edit(c, window, cx);
+                            } else {
+                                ed.finish_editing(window, cx);
+                                let range = ed.selection.range();
+                                if !extend && ed.full_cols_selected() && range.cols().contains(&c) {
+                                    let x = f32::from(ev.position.x);
+                                    let offset = x - f32::from(geo.col_left(range.start.col));
+                                    ed.drag = Some(Drag::MoveCols { grab: c, start: x, offset, pos: x, target: None });
+                                } else {
+                                    ed.select_cols_to(c, extend, cx);
+                                    ed.drag = Some(Drag::Cols);
+                                }
+                            }
+                        }
+                        Hit::RowHeader(r) => {
+                            ed.finish_editing(window, cx);
+                            let range = ed.selection.range();
+                            if !extend && ed.full_rows_selected() && range.rows().contains(&r) {
+                                let y = f32::from(ev.position.y);
+                                let offset = y - f32::from(geo.row_top(range.start.row));
+                                ed.drag = Some(Drag::MoveRows { grab: r, start: y, offset, pos: y, target: None });
+                            } else {
+                                ed.select_rows_to(r, extend, cx);
+                                ed.drag = Some(Drag::Rows);
+                            }
+                        }
+                        Hit::Corner => {
+                            ed.finish_editing(window, cx);
+                            ed.selection.select_all(ed.document().bounds());
+                            cx.notify();
+                        }
+                        Hit::VScrollbar => {
+                            if let Some(thumb) = geo.v_thumb() {
+                                if thumb.contains(&ev.position) {
+                                    ed.drag = Some(Drag::VThumb { grab: f32::from(ev.position.y - thumb.top()) });
+                                } else {
+                                    let grab = thumb.size.height / 2.;
+                                    ed.set_scroll(ed.scroll_x, geo.scroll_y_for_thumb(ev.position.y - grab));
+                                    ed.drag = Some(Drag::VThumb { grab: f32::from(grab) });
+                                }
+                                cx.notify();
+                            }
+                        }
+                        Hit::HScrollbar => {
+                            if let Some(thumb) = geo.h_thumb() {
+                                if thumb.contains(&ev.position) {
+                                    ed.drag = Some(Drag::HThumb { grab: f32::from(ev.position.x - thumb.left()) });
+                                } else {
+                                    let grab = thumb.size.width / 2.;
+                                    ed.set_scroll(geo.scroll_x_for_thumb(ev.position.x - grab), ed.scroll_y);
+                                    ed.drag = Some(Drag::HThumb { grab: f32::from(grab) });
+                                }
+                                cx.notify();
+                            }
+                        }
+                    }
+                    ed.focus(window, cx);
+                });
+                cx.stop_propagation();
+            }
+        });
+
+        window.on_mouse_event({
+            let editor = self.editor.clone();
+            let geo = geo.clone();
+            let hitbox = hitbox.clone();
+            move |ev: &MouseDownEvent, phase, window, cx| {
+                if phase != DispatchPhase::Bubble || ev.button != MouseButton::Right || !hitbox.is_hovered(window) {
+                    return;
+                }
+                let Some(hit) = geo.hit(ev.position) else { return };
+                let target = editor.update(cx, |ed, cx| {
+                    ed.finish_editing(window, cx);
+                    let range = ed.selection.range();
+                    let target = match hit {
+                        Hit::Cell(pos) => {
+                            if !range.contains(pos) {
+                                ed.select_cell(pos, false, window, cx);
+                            }
+                            Some(ContextTarget::Cells)
+                        }
+                        Hit::ColHeader(c) | Hit::ColResize(c) => {
+                            if !(ed.full_cols_selected() && range.cols().contains(&c)) {
+                                ed.select_cols_to(c, false, cx);
+                            }
+                            Some(ContextTarget::Cols)
+                        }
+                        Hit::RowHeader(r) => {
+                            if !(ed.full_rows_selected() && range.rows().contains(&r)) {
+                                ed.select_rows_to(r, false, cx);
+                            }
+                            Some(ContextTarget::Rows)
+                        }
+                        Hit::Corner => {
+                            ed.selection.select_all(ed.document().bounds());
+                            cx.notify();
+                            Some(ContextTarget::Cells)
+                        }
+                        Hit::Empty | Hit::VScrollbar | Hit::HScrollbar => None,
+                    };
+                    if let Some(target) = target {
+                        ed.context_target = target;
+                    }
+                    ed.focus(window, cx);
+                    target
+                });
+                if target.is_none() {
+                    // Suppress context menu on empty space and scrollbars.
+                    cx.stop_propagation();
+                }
+            }
+        });
+
+        window.on_mouse_event({
+            let editor = self.editor.clone();
+            let geo = geo.clone();
+            move |ev: &MouseMoveEvent, phase, _window, cx| {
+                if phase != DispatchPhase::Bubble {
+                    return;
+                }
+                let Some(drag) = editor.read(cx).drag else { return };
+                if !ev.dragging() {
+                    // Release happened outside the window.
+                    editor.update(cx, |ed, cx| {
+                        ed.drag = None;
+                        cx.notify();
+                    });
+                    return;
+                }
+                editor.update(cx, |ed, cx| {
+                    let (vertical, horizontal) = match drag {
+                        Drag::Cells => (true, true),
+                        Drag::Rows | Drag::MoveRows { .. } => (true, false),
+                        Drag::Cols | Drag::MoveCols { .. } => (false, true),
+                        _ => (false, false),
+                    };
+                    let p = ev.position;
+                    let mut dy = 0.;
+                    let mut dx = 0.;
+                    if vertical {
+                        if p.y > geo.body.bottom() {
+                            dy = f32::from(p.y - geo.body.bottom());
+                        } else if p.y < geo.body.top() {
+                            dy = f32::from(p.y - geo.body.top());
+                        }
+                    }
+                    if horizontal {
+                        if p.x > geo.body.right() {
+                            dx = f32::from(p.x - geo.body.right());
+                        } else if p.x < geo.body.left() {
+                            dx = f32::from(p.x - geo.body.left());
+                        }
+                    }
+                    if dx != 0. || dy != 0. {
+                        ed.set_scroll(ed.scroll_x + dx, ed.scroll_y + dy as f64);
+                    }
+                    let geo = geo.with_scroll(ed.scroll_x, ed.scroll_y);
+                    match drag {
+                        Drag::Cells => {
+                            let bounds = ed.document().bounds();
+                            ed.selection.move_to(geo.cell_at(p), true, bounds);
+                        }
+                        Drag::Rows => ed.select_rows_to(geo.row_at(p.y), true, cx),
+                        Drag::Cols => ed.select_cols_to(geo.col_at(p.x), true, cx),
+                        Drag::MoveRows { grab, start, offset, target, .. } => {
+                            let y = f32::from(p.y);
+                            let moving = target.is_some() || (y - start).abs() > Metrics::MOVE_THRESHOLD;
+                            let target = moving.then(|| geo.row_boundary_at(p.y));
+                            ed.drag = Some(Drag::MoveRows { grab, start, offset, pos: y, target });
+                        }
+                        Drag::MoveCols { grab, start, offset, target, .. } => {
+                            let x = f32::from(p.x);
+                            let moving = target.is_some() || (x - start).abs() > Metrics::MOVE_THRESHOLD;
+                            let target = moving.then(|| geo.col_boundary_at(p.x));
+                            ed.drag = Some(Drag::MoveCols { grab, start, offset, pos: x, target });
+                        }
+                        Drag::VThumb { grab } => {
+                            let y = geo.scroll_y_for_thumb(p.y - px(grab));
+                            ed.set_scroll(ed.scroll_x, y);
+                        }
+                        Drag::HThumb { grab } => {
+                            let x = geo.scroll_x_for_thumb(p.x - px(grab));
+                            ed.set_scroll(x, ed.scroll_y);
+                        }
+                        Drag::ResizeCol { col, start_x, start_width } => {
+                            ed.set_col_width(col, start_width + f32::from(p.x) - start_x);
+                        }
+                    }
+                    cx.notify();
+                });
+            }
+        });
+
+        window.on_mouse_event({
+            let editor = self.editor.clone();
+            move |ev: &MouseUpEvent, phase, _, cx| {
+                if phase != DispatchPhase::Bubble || ev.button != MouseButton::Left {
+                    return;
+                }
+                let Some(drag) = editor.read(cx).drag else { return };
+                editor.update(cx, |ed, cx| {
+                    ed.drag = None;
+                    match drag {
+                        Drag::MoveRows { grab, target, .. } => ed.drop_rows(grab, target, cx),
+                        Drag::MoveCols { grab, target, .. } => ed.drop_cols(grab, target, cx),
+                        _ => {}
+                    }
+                    cx.notify();
+                });
+            }
+        });
+
+        window.on_mouse_event({
+            let editor = self.editor.clone();
+            move |ev: &ScrollEvent, phase, window, cx| {
+                if phase != DispatchPhase::Bubble || !hitbox.should_handle_scroll(window) {
+                    return;
+                }
+                if ev.modifiers.secondary(cx) {
+                    let lines = match ev.delta {
+                        ScrollDelta::Lines(d) => d.y,
+                        ScrollDelta::Pixels(d) => f32::from(d.y) / Metrics::ROW_HEIGHT,
+                    };
+                    let anchor = point(
+                        f32::from(ev.position.x - geo.body.left()).clamp(0., f32::from(geo.body.size.width)),
+                        f32::from(ev.position.y - geo.body.top()).clamp(0., f32::from(geo.body.size.height)),
+                    );
+                    editor.update(cx, |ed, cx| ed.zoom_by_wheel(lines, anchor, cx));
+                    cx.stop_propagation();
+                    return;
+                }
+                let delta = ev.delta.pixel_delta(px(geo.row_h));
+                let (dx, dy) =
+                    if ev.modifiers.shift && delta.x == px(0.) { (delta.y, px(0.)) } else { (delta.x, delta.y) };
+                editor.update(cx, |ed, cx| {
+                    ed.set_scroll(ed.scroll_x - f32::from(dx), ed.scroll_y - f64::from(dy));
+                    cx.notify();
+                });
+                cx.stop_propagation();
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Import explicitly: `gpui_kit::*` re-exports GPUI's `test` macro and shadows `#[test]`.
+    use std::rc::Rc;
+
+    use fastcsv_core::CellPos;
+    use gpui_kit::{Bounds, point, px, size};
+
+    use super::{Geometry, Hit, Metrics, Scale, column_letter, display_text};
+
+    #[test]
+    fn letters() {
+        assert_eq!(column_letter(0), "A");
+        assert_eq!(column_letter(25), "Z");
+        assert_eq!(column_letter(26), "AA");
+        assert_eq!(column_letter(701), "ZZ");
+        assert_eq!(column_letter(702), "AAA");
+    }
+
+    #[test]
+    fn display() {
+        assert_eq!(display_text("a\r\nb\tc").as_ref(), "a↵b→c");
+    }
+
+    fn geometry() -> Geometry {
+        let body = Bounds::new(point(px(40.), px(26.)), size(px(400.), px(300.)));
+        Geometry {
+            body,
+            header: Bounds::from_corners(point(px(40.), px(0.)), point(px(440.), px(26.))),
+            gutter: Bounds::from_corners(point(px(0.), px(26.)), point(px(40.), px(326.))),
+            corner: Bounds::from_corners(point(px(0.), px(0.)), point(px(40.), px(26.))),
+            v_track: Bounds::from_corners(point(px(440.), px(26.)), point(px(452.), px(326.))),
+            h_track: Bounds::from_corners(point(px(40.), px(326.)), point(px(440.), px(338.))),
+            col_x: Rc::from([0., 100., 150.]),
+            scroll_x: 0.,
+            scroll_y: 0.,
+            row_h: 24.,
+            rows: 3,
+            cols: 2,
+            max_scroll_x: 0.,
+            max_scroll_y: 0.,
+        }
+    }
+
+    #[test]
+    fn clicks_outside_the_data_hit_nothing() {
+        let geo = geometry();
+        let at = |x: f32, y: f32| geo.hit(point(px(x), px(y)));
+        assert!(matches!(at(45., 30.), Some(Hit::Cell(CellPos { row: 0, col: 0 }))));
+        assert!(matches!(at(189., 26. + 24. * 2. + 1.), Some(Hit::Cell(CellPos { row: 2, col: 1 }))));
+        assert!(matches!(at(45., 26. + 24. * 3. + 1.), Some(Hit::Empty)));
+        assert!(matches!(at(40. + 150. + 10., 30.), Some(Hit::Empty)));
+        assert!(matches!(at(60., 10.), Some(Hit::ColHeader(0))));
+        assert!(matches!(at(300., 10.), Some(Hit::Empty)));
+        assert!(matches!(at(10., 30.), Some(Hit::RowHeader(0))));
+        assert!(matches!(at(10., 200.), Some(Hit::Empty)));
+        assert_eq!(geo.cell_at(point(px(300.), px(300.))), CellPos::new(2, 1));
+    }
+
+    #[test]
+    fn drop_positions_snap_to_the_nearest_boundary() {
+        let geo = geometry();
+        assert_eq!(geo.col_boundary_at(px(40. + 40.)), 0);
+        assert_eq!(geo.col_boundary_at(px(40. + 60.)), 1);
+        assert_eq!(geo.col_boundary_at(px(40. + 140.)), 2);
+        assert_eq!(geo.col_boundary_at(px(400.)), 2);
+        assert_eq!(geo.col_boundary_at(px(0.)), 0);
+        assert_eq!(geo.row_boundary_at(px(26. + 13.)), 1);
+        assert_eq!(geo.row_boundary_at(px(26. + 11.)), 0);
+        assert_eq!(geo.row_boundary_at(px(300.)), 3);
+    }
+
+    #[test]
+    fn thumbs_stay_inside_the_inset_rail_and_map_back_to_scroll() {
+        let mut geo = geometry();
+        geo.rows = 1000;
+        geo.max_scroll_y = 1000. * 24. - 300.;
+        let rail = geo.v_rail();
+        assert_eq!(rail.left(), geo.v_track.left() + px(Metrics::THUMB_INSET));
+        assert_eq!(rail.size.width, geo.v_track.size.width - px(Metrics::THUMB_INSET * 2.));
+
+        for scroll in [0., geo.max_scroll_y / 2., geo.max_scroll_y] {
+            let geo = geo.with_scroll(0., scroll);
+            let thumb = geo.v_thumb().unwrap();
+            assert!(thumb.top() >= rail.top() && thumb.bottom() <= rail.bottom() + px(0.01), "{thumb:?}");
+            assert!((geo.scroll_y_for_thumb(thumb.top()) - scroll).abs() < 1., "scroll {scroll}");
+        }
+    }
+
+    #[test]
+    fn scale_rounds_to_whole_pixels() {
+        let s = Scale::new(1.1);
+        assert_eq!(s.row_h, 26.);
+        assert_eq!(s.width(100.), 110.);
+        assert_eq!(Scale::new(1.0).row_h, Metrics::ROW_HEIGHT);
+    }
+}

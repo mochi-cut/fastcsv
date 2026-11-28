@@ -1,0 +1,300 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Optional tag to validate (e.g. v0.1.0); dry-run build if triggered via workflow_dispatch'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  # Conservative initial dist binary-size ceilings; tighten after v0.1 measurement.
+  MAX_BIN_BYTES_WINDOWS: "41943040" # 40 MiB
+  MAX_BIN_BYTES_LINUX: "52428800"   # 50 MiB
+
+jobs:
+  verify:
+    name: Verify Version & Metadata
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+      should_publish: ${{ steps.meta.outputs.should_publish }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Verify Cargo.toml version matches tag and Cargo.lock is current
+        id: meta
+        run: |
+          set -euo pipefail
+          CARGO_VERSION="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
+
+          if [[ "${GITHUB_REF_TYPE:-}" == "tag" ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            SHOULD_PUBLISH="true"
+          elif [[ -n "${{ inputs.tag }}" ]]; then
+            TAG="${{ inputs.tag }}"
+            SHOULD_PUBLISH="false"
+          else
+            TAG="v${CARGO_VERSION}"
+            SHOULD_PUBLISH="false"
+          fi
+
+          if [[ "$TAG" != v* ]]; then
+            echo "Error: tag '$TAG' must start with 'v'" >&2
+            exit 1
+          fi
+
+          TAG_VERSION="${TAG#v}"
+          if [[ "$TAG_VERSION" != "$CARGO_VERSION" ]]; then
+            echo "Error: tag version ($TAG_VERSION) does not match Cargo.toml workspace.package.version ($CARGO_VERSION)" >&2
+            exit 1
+          fi
+
+          cargo metadata --locked --format-version 1 > /dev/null
+
+          IS_PRERELEASE="false"
+          if [[ "$TAG_VERSION" == *-* ]]; then
+            IS_PRERELEASE="true"
+          fi
+
+          echo "version=$CARGO_VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=$IS_PRERELEASE" >> "$GITHUB_OUTPUT"
+          echo "should_publish=$SHOULD_PUBLISH" >> "$GITHUB_OUTPUT"
+          echo "Verified version=$CARGO_VERSION tag=$TAG prerelease=$IS_PRERELEASE publish=$SHOULD_PUBLISH"
+
+      - name: Validate Linux desktop & AppStream metadata
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends desktop-file-utils appstream
+          desktop-file-validate packaging/linux/fastcsv.desktop
+          appstreamcli validate --no-net packaging/linux/io.github.mochi-cut.fastcsv.metainfo.xml
+
+  build-windows:
+    name: Build Windows Artifacts (${{ matrix.arch }})
+    needs: verify
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: windows-latest
+          - arch: aarch64
+            runner: windows-11-arm
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build dist binary
+        run: cargo build --profile dist --locked -p fastcsv
+
+      - name: Verify CLI & binary size
+        shell: pwsh
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bin = 'target\dist\fastcsv.exe'
+          & $bin --version | Out-Host
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $bin --help | Out-Host
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $bytes = (Get-Item $bin).Length
+          $limit = [int64]$env:MAX_BIN_BYTES_WINDOWS
+          $mib = [math]::Round($bytes / 1MB, 2)
+          $limitMib = [math]::Round($limit / 1MB, 2)
+
+          "### Windows ($env:ARCH) Dist Binary: **$mib MiB** ($bytes bytes / budget $limitMib MiB)" |
+            Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+
+          if ($bytes -gt $limit) {
+            throw "Windows ($env:ARCH) binary size $bytes bytes exceeds limit $limit bytes"
+          }
+
+      - name: Build Inno Setup installer
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $iscc = Get-Command iscc -ErrorAction SilentlyContinue
+          if ($iscc) {
+            $isccPath = $iscc.Source
+          } elseif (Test-Path 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe') {
+            $isccPath = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
+          } else {
+            throw 'Inno Setup compiler (iscc) not found'
+          }
+
+          & $isccPath "/DAppVersion=$env:VERSION" "/DAppArch=$env:ARCH" "/DBinaryPath=..\..\target\dist\fastcsv.exe" packaging\windows\fastcsv.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          New-Item -ItemType Directory -Force -Path 'dist' | Out-Null
+          Copy-Item "target\installer\fastcsv-$env:VERSION-$env:ARCH-windows-setup.exe" "dist\fastcsv-$env:ARCH-windows-setup.exe"
+          Get-ChildItem 'dist'
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-${{ matrix.arch }}-artifacts
+          path: dist/*
+          if-no-files-found: error
+
+  build-linux:
+    name: Build Linux Artifacts (${{ matrix.arch }} / Ubuntu 22.04)
+    needs: verify
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-22.04
+          - arch: aarch64
+            runner: ubuntu-22.04-arm
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            build-essential \
+            libfontconfig1-dev \
+            libfreetype-dev \
+            libxcb1-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install Linux packaging tools
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deb, cargo-generate-rpm
+
+      - name: Build dist binary
+        run: cargo build --profile dist --locked -p fastcsv
+
+      - name: Verify CLI, binary size & shared libs
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          BIN="target/dist/fastcsv"
+          "$BIN" --version
+          "$BIN" --help
+
+          BYTES="$(stat -c%s "$BIN")"
+          LIMIT="$MAX_BIN_BYTES_LINUX"
+          MIB="$(awk "BEGIN { printf \"%.2f\", $BYTES / 1048576 }")"
+          LIMIT_MIB="$(awk "BEGIN { printf \"%.2f\", $LIMIT / 1048576 }")"
+
+          {
+            echo "### Linux (${ARCH}) Dist Binary: **${MIB} MiB** (${BYTES} bytes / budget ${LIMIT_MIB} MiB)"
+            echo ""
+            echo '```text'
+            ldd "$BIN"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if (( BYTES > LIMIT )); then
+            echo "Error: Linux (${ARCH}) binary size ${BYTES} bytes exceeds limit ${LIMIT} bytes" >&2
+            exit 1
+          fi
+
+      - name: Package .deb, .rpm, and .AppImage
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+
+          # 1. Debian / Ubuntu (.deb)
+          cargo deb -p fastcsv --profile dist --no-build --no-strip --output "dist/fastcsv-${ARCH}-linux.deb"
+
+          # 2. Fedora / RHEL (.rpm)
+          cargo generate-rpm -p crates/fastcsv-app --profile dist --output "dist/fastcsv-${ARCH}-linux.rpm"
+
+          # 3. Universal AppImage
+          ARCH="${ARCH}" bash packaging/linux/build-appimage.sh "$VERSION" target/dist/fastcsv dist
+          mv "dist/fastcsv-${VERSION}-${ARCH}.AppImage" "dist/fastcsv-${ARCH}.AppImage"
+
+          ls -lh dist/
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-${{ matrix.arch }}-artifacts
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    name: Generate Checksums & Publish Release
+    needs: [verify, build-windows, build-linux]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all built artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          set -euo pipefail
+          (
+            cd release-assets
+            LC_ALL=C sha256sum -- * > SHA256SUMS.txt
+          )
+          {
+            echo "### Release Artifacts (${{ needs.verify.outputs.tag }})"
+            echo ""
+            echo '```text'
+            cat release-assets/SHA256SUMS.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          ls -lh release-assets/
+
+      - name: Publish GitHub Release
+        if: needs.verify.outputs.should_publish == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.verify.outputs.tag }}
+          name: fastcsv ${{ needs.verify.outputs.tag }}
+          generate_release_notes: true
+          prerelease: ${{ needs.verify.outputs.is_prerelease == 'true' }}
+          fail_on_unmatched_files: true
+          files: release-assets/*
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

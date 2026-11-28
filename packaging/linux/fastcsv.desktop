@@ -1,0 +1,17 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=fastcsv
+GenericName=CSV Editor
+GenericName[ja]=CSV エディタ
+Comment=Fast native CSV and TSV editor
+Comment[ja]=高速なネイティブ CSV / TSV エディタ
+Exec=fastcsv %F
+Icon=fastcsv
+Terminal=false
+Categories=Office;Spreadsheet;Utility;
+Keywords=csv;tsv;table;spreadsheet;data;editor;
+Keywords[ja]=csv;tsv;表;スプレッドシート;データ;エディタ;
+MimeType=text/csv;text/tab-separated-values;text/x-csv;application/csv;
+StartupNotify=true
+StartupWMClass=fastcsv

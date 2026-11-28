@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" fill="none">
+  <defs>
+    <!-- Clip cell fills cleanly inside the F-shaped rounded contour -->
+    <clipPath id="gridClip">
+      <path
+        d="M 84 82 H 428 A 26 26 0 0 1 454 108 V 288 A 26 26 0 0 1 428 314 H 190 V 404 A 26 26 0 0 1 164 430 H 84 A 26 26 0 0 1 58 404 V 108 A 26 26 0 0 1 84 82 Z"
+      />
+    </clipPath>
+  </defs>
+
+  <!-- Step-wise diagonal gradient by cell (top-left darkest -> bottom-right lightest) -->
+  <g clip-path="url(#gridClip)">
+    <!-- Distance 0: (row 1, col 1) -->
+    <rect x="58" y="82" width="132" height="116" fill="#4ADE80" />
+
+    <!-- Distance 1: (row 1, col 2) & (row 2, col 1) -->
+    <rect x="190" y="82" width="132" height="116" fill="#86EFAC" />
+    <rect x="58" y="198" width="132" height="116" fill="#86EFAC" />
+
+    <!-- Distance 2: (row 1, col 3), (row 2, col 2), (row 3, col 1) -->
+    <rect x="322" y="82" width="132" height="116" fill="#BBF7D0" />
+    <rect x="190" y="198" width="132" height="116" fill="#BBF7D0" />
+    <rect x="58" y="314" width="132" height="116" fill="#BBF7D0" />
+
+    <!-- Distance 3: (row 2, col 3) -->
+    <rect x="322" y="198" width="132" height="116" fill="#F0FDF4" />
+  </g>
+
+  <!-- Flat green spreadsheet grid lines -->
+  <g stroke="#16A34A" stroke-width="28" stroke-linecap="round" stroke-linejoin="round">
+    <path
+      d="M 84 82 H 428 A 26 26 0 0 1 454 108 V 288 A 26 26 0 0 1 428 314 H 190 V 404 A 26 26 0 0 1 164 430 H 84 A 26 26 0 0 1 58 404 V 108 A 26 26 0 0 1 84 82 Z"
+    />
+    <line x1="58" y1="198" x2="454" y2="198" />
+    <line x1="58" y1="314" x2="190" y2="314" />
+    <line x1="190" y1="82" x2="190" y2="314" />
+    <line x1="322" y1="82" x2="322" y2="314" />
+  </g>
+</svg>

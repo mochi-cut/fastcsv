@@ -1,0 +1,18 @@
+[package]
+name = "fastcsv-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "UI-independent CSV document model for indexing, editing, undo/redo, and minimal-diff saving"
+
+[dependencies]
+anyhow.workspace = true
+memchr.workspace = true
+memmap2.workspace = true
+encoding_rs.workspace = true
+smallvec.workspace = true
+regex.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+proptest.workspace = true

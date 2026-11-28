@@ -1,0 +1,433 @@
+_version: 2
+# Fallback locale: en. Key/placeholder parity is enforced by i18n unit tests.
+
+# Menus
+menu.file:
+  en: "File"
+  ja: "ファイル"
+menu.file.open:
+  en: "Open…"
+  ja: "開く…"
+menu.file.open_recent:
+  en: "Open Recent"
+  ja: "最近使ったファイル"
+menu.file.clear_recent:
+  en: "Clear Recently Opened"
+  ja: "最近使ったファイルの履歴を消去"
+menu.file.no_recent:
+  en: "No Recent Files"
+  ja: "最近使ったファイルはありません"
+menu.file.save:
+  en: "Save"
+  ja: "保存"
+menu.file.save_as:
+  en: "Save As…"
+  ja: "名前を付けて保存…"
+menu.file.close_tab:
+  en: "Close Tab"
+  ja: "タブを閉じる"
+menu.file.quit:
+  en: "Quit"
+  ja: "終了"
+menu.edit:
+  en: "Edit"
+  ja: "編集"
+menu.edit.undo:
+  en: "Undo"
+  ja: "元に戻す"
+menu.edit.redo:
+  en: "Redo"
+  ja: "やり直し"
+menu.edit.cut:
+  en: "Cut"
+  ja: "切り取り"
+menu.edit.copy:
+  en: "Copy"
+  ja: "コピー"
+menu.edit.paste:
+  en: "Paste"
+  ja: "貼り付け"
+menu.edit.clear:
+  en: "Clear Contents"
+  ja: "消去"
+menu.edit.select_all:
+  en: "Select All"
+  ja: "すべて選択"
+menu.edit.select_rows:
+  en: "Select Rows"
+  ja: "行を選択"
+menu.edit.select_columns:
+  en: "Select Columns"
+  ja: "列を選択"
+menu.search:
+  en: "Search"
+  ja: "検索"
+menu.search.find:
+  en: "Find…"
+  ja: "検索…"
+menu.search.replace:
+  en: "Replace…"
+  ja: "置換…"
+menu.search.go_to_line:
+  en: "Go to Cell / Line…"
+  ja: "セル / 行へ移動…"
+menu.table:
+  en: "Table"
+  ja: "表"
+menu.table.insert_row_above:
+  en: "Insert Row Above"
+  ja: "上に行を挿入"
+menu.table.insert_row_below:
+  en: "Insert Row Below"
+  ja: "下に行を挿入"
+menu.table.delete_rows:
+  en: "Delete Rows"
+  ja: "行を削除"
+menu.table.move_rows_up:
+  en: "Move Rows Up"
+  ja: "行を上へ移動"
+menu.table.move_rows_down:
+  en: "Move Rows Down"
+  ja: "行を下へ移動"
+menu.table.insert_column_left:
+  en: "Insert Column Left"
+  ja: "左に列を挿入"
+menu.table.insert_column_right:
+  en: "Insert Column Right"
+  ja: "右に列を挿入"
+menu.table.delete_columns:
+  en: "Delete Columns"
+  ja: "列を削除"
+menu.table.move_columns_left:
+  en: "Move Columns Left"
+  ja: "列を左へ移動"
+menu.table.move_columns_right:
+  en: "Move Columns Right"
+  ja: "列を右へ移動"
+menu.table.rename_column:
+  en: "Rename Column…"
+  ja: "列名を変更…"
+menu.table.autofit:
+  en: "Auto-fit Column Width"
+  ja: "列幅を自動調整"
+menu.table.header_row:
+  en: "Use First Row as Header"
+  ja: "1 行目をヘッダとして扱う"
+menu.view:
+  en: "View"
+  ja: "表示"
+menu.view.zoom_in:
+  en: "Zoom In"
+  ja: "拡大"
+menu.view.zoom_out:
+  en: "Zoom Out"
+  ja: "縮小"
+menu.view.zoom_reset:
+  en: "Reset Zoom"
+  ja: "100% に戻す"
+menu.view.next_tab:
+  en: "Next Tab"
+  ja: "次のタブ"
+menu.view.prev_tab:
+  en: "Previous Tab"
+  ja: "前のタブ"
+menu.view.theme:
+  en: "Theme"
+  ja: "テーマ"
+menu.view.theme.system:
+  en: "Match System"
+  ja: "システムに合わせる"
+menu.view.theme.light:
+  en: "Light"
+  ja: "ライト"
+menu.view.theme.dark:
+  en: "Dark"
+  ja: "ダーク"
+menu.view.language:
+  en: "Language"
+  ja: "言語 (Language)"
+menu.view.language.system:
+  en: "Match System"
+  ja: "システムに合わせる"
+
+# Context menu (other items reuse menu.* keys)
+context.header_on:
+  en: "Treat First Row as Header"
+  ja: "1 行目をヘッダとして扱う"
+context.header_off:
+  en: "Treat First Row as Data"
+  ja: "1 行目をデータとして扱う"
+
+# Status bar
+status.loading:
+  en: "Loading %{percent}%"
+  ja: "読み込み中 %{percent}%"
+status.size:
+  en: "Rows: %{rows}  Columns: %{cols}"
+  ja: "%{rows} 行 × %{cols} 列"
+status.selection:
+  en: "%{cells} cells selected"
+  ja: "選択 %{cells} セル"
+status.stats_skipped:
+  en: "(statistics skipped)"
+  ja: "（集計省略）"
+status.stats:
+  en: "Numbers %{count}  Sum %{sum}  Avg %{avg}  Min %{min}  Max %{max}"
+  ja: "数値 %{count}  合計 %{sum}  平均 %{avg}  最小 %{min}  最大 %{max}"
+status.header_on:
+  en: "Header row"
+  ja: "ヘッダあり"
+status.header_off:
+  en: "No header"
+  ja: "ヘッダなし"
+
+delimiter.comma:
+  en: "Comma"
+  ja: "カンマ"
+delimiter.tab:
+  en: "Tab"
+  ja: "タブ"
+delimiter.semicolon:
+  en: "Semicolon"
+  ja: "セミコロン"
+delimiter.pipe:
+  en: "Pipe"
+  ja: "パイプ"
+delimiter.other:
+  en: "'%{char}'"
+  ja: "'%{char}'"
+
+tab.untitled:
+  en: "Untitled"
+  ja: "無題"
+
+# Status bar messages
+msg.opening:
+  en: "Opening %{path}"
+  ja: "開いています: %{path}"
+msg.open_failed:
+  en: "Could not open: %{error}"
+  ja: "開けませんでした: %{error}"
+msg.save_failed:
+  en: "Could not save: %{error}"
+  ja: "保存できませんでした: %{error}"
+msg.saved:
+  en: "Saved (%{ms} ms)"
+  ja: "保存しました（%{ms} ms）"
+msg.saved_undo_lost:
+  en: "Saved (%{ms} ms). The undo history could not be kept for this save."
+  ja: "保存しました（%{ms} ms）。この保存では Undo 履歴を引き継げませんでした"
+msg.saved_converted:
+  en: "Saved with %{delimiter} as the delimiter (%{ms} ms)"
+  ja: "区切り文字を%{delimiter}に変換して保存しました（%{ms} ms）"
+msg.saved_converted_undo_lost:
+  en: "Saved with %{delimiter} as the delimiter (%{ms} ms). Converting reset the undo history."
+  ja: "区切り文字を%{delimiter}に変換して保存しました（%{ms} ms）。変換のため Undo 履歴はリセットされました"
+msg.reloaded:
+  en: "Reloaded the changes on disk"
+  ja: "ディスク上の変更を読み込みました"
+msg.reload_failed:
+  en: "Could not reload: %{error}"
+  ja: "読み込み直せませんでした: %{error}"
+msg.header_required:
+  en: "To name columns, treat the first row as a header (Ctrl+Shift+H)"
+  ja: "列名を付けるには、1 行目をヘッダとして扱ってください（Ctrl+Shift+H）"
+msg.multiline_unsupported:
+  en: "Editing multi-line cells is not supported yet"
+  ja: "複数行のセルの編集はまだ対応していません"
+msg.clear_too_large:
+  en: "Clearing more than %{limit} cells at once is not supported yet"
+  ja: "%{limit} セル以上の一括消去はまだ対応していません"
+msg.copy_too_large:
+  en: "Copying more than %{limit} cells is not supported yet"
+  ja: "%{limit} セル以上のコピーはまだ対応していません"
+msg.paste_too_large:
+  en: "Pasting into more than %{limit} cells is not supported yet"
+  ja: "%{limit} セル以上への貼り付けはまだ対応していません"
+msg.copied:
+  en: "Copied %{rows} × %{cols} cells"
+  ja: "%{rows} 行 × %{cols} 列をコピーしました"
+msg.restructure_while_loading:
+  en: "Rows and columns cannot be inserted, deleted, or moved while loading"
+  ja: "読み込み中は行・列の挿入・削除・移動はできません"
+msg.name_new_column:
+  en: "Double-click the column header to name the column"
+  ja: "列見出しをダブルクリックすると列名を付けられます"
+msg.header_on:
+  en: "The first row is now the header"
+  ja: "1 行目をヘッダとして扱います"
+msg.header_off:
+  en: "The first row is now data"
+  ja: "1 行目をデータとして扱います"
+msg.nothing_replaced:
+  en: "Nothing to replace"
+  ja: "置換するものはありませんでした"
+msg.replaced:
+  en: "Replaced %{count} cells"
+  ja: "%{count} セルを置換しました"
+msg.replaced_truncated:
+  en: "Replaced %{count} cells (only the first %{limit} matches)"
+  ja: "%{count} セルを置換しました（先頭 %{limit} 件まで）"
+msg.goto_invalid:
+  en: "Enter a cell or line (e.g. B2, 12, or 12:3)"
+  ja: "セルまたは行番号を入力してください（例: B2、12、12:3）"
+msg.goto_out_of_range:
+  en: "Line %{line} does not exist (the last line is %{last})"
+  ja: "%{line} 行目はありません（最後は %{last} 行目）"
+msg.goto_col_out_of_range:
+  en: "Column %{column} does not exist (the last column is %{last})"
+  ja: "%{column} 列はありません（最後は %{last} 列）"
+
+# Save errors
+error.save.no_path:
+  en: "There is no file to save to"
+  ja: "保存先が指定されていません"
+error.save.loading:
+  en: "Cannot save while the file is still loading"
+  ja: "読み込み中は保存できません"
+error.save.busy:
+  en: "A background task is still using the file. Try saving again in a moment."
+  ja: "バックグラウンド処理中のため保存できませんでした。少し待ってから保存し直してください"
+error.save.unencodable:
+  en: "Contains characters that cannot be represented in %{encoding}: %{value}"
+  ja: "%{encoding} で表現できない文字が含まれています: %{value}"
+
+# External-change warning banner
+banner.changed:
+  en: "The file was changed on disk."
+  ja: "ディスク上のファイルが外部で変更されました。"
+banner.missing:
+  en: "The file can no longer be found on disk (deleted or moved). Saving will recreate it."
+  ja: "ディスク上のファイルが見つかりません（削除または移動されました）。保存すると作り直します。"
+banner.reload:
+  en: "Reload (discard edits)"
+  ja: "読み込み直す（編集を破棄）"
+banner.keep:
+  en: "Keep editing"
+  ja: "このまま編集を続ける"
+
+# Cell preview bar
+preview.goto_tooltip:
+  en: "Go to cell / line"
+  ja: "セル / 行へ移動"
+preview.expand:
+  en: "Expand preview (Ctrl+Shift+U)"
+  ja: "プレビューを展開 (Ctrl+Shift+U)"
+preview.collapse:
+  en: "Collapse preview (Ctrl+Shift+U)"
+  ja: "プレビューを折りたたむ (Ctrl+Shift+U)"
+
+# Find, replace, and go to
+find.placeholder:
+  en: "Find"
+  ja: "検索"
+find.replace_placeholder:
+  en: "Replace with"
+  ja: "置換後の文字列"
+find.goto_placeholder:
+  en: "Cell or line (e.g. 12, 12:3, B2)"
+  ja: "セルまたは行番号（例: 12、12:3、B2）"
+find.goto_label:
+  en: "Go to"
+  ja: "移動"
+find.goto_hint:
+  en: "Lines %{first}–%{last}. Enter to go, Esc to close"
+  ja: "%{first}〜%{last} 行目。Enter で移動、Esc で閉じる"
+find.searching:
+  en: "Searching…"
+  ja: "検索中…"
+find.no_results:
+  en: "No results"
+  ja: "一致なし"
+find.position:
+  en: "%{index} of %{count}"
+  ja: "%{index} / %{count} 件"
+find.count:
+  en: "Matches: %{count}"
+  ja: "%{count} 件"
+find.invalid_regex:
+  en: "Invalid regex: %{detail}"
+  ja: "正規表現が不正です: %{detail}"
+find.case_sensitive:
+  en: "Match case (Alt+C)"
+  ja: "大文字と小文字を区別 (Alt+C)"
+find.whole_cell:
+  en: "Whole cell"
+  ja: "セル全体"
+find.whole_cell_tooltip:
+  en: "Match the whole cell (Alt+W)"
+  ja: "セル全体が一致するものだけ (Alt+W)"
+find.regex:
+  en: "Use regular expression (Alt+R)"
+  ja: "正規表現 (Alt+R)"
+find.prev:
+  en: "Previous match (Shift+Enter / Shift+F3)"
+  ja: "前の一致 (Shift+Enter / Shift+F3)"
+find.next:
+  en: "Next match (Enter / F3)"
+  ja: "次の一致 (Enter / F3)"
+find.close:
+  en: "Close (Esc)"
+  ja: "閉じる (Esc)"
+find.toggle_replace:
+  en: "Toggle Replace (Ctrl+H)"
+  ja: "置換の表示を切り替え (Ctrl+H)"
+find.replace:
+  en: "Replace"
+  ja: "置換"
+find.replace_tooltip:
+  en: "Replace this match and go to the next (Enter)"
+  ja: "この一致を置換して次へ (Enter)"
+find.replace_all:
+  en: "Replace All"
+  ja: "すべて置換"
+find.replace_all_tooltip:
+  en: "Replace all matches (Ctrl+Alt+Enter)"
+  ja: "すべて置換 (Ctrl+Alt+Enter)"
+
+# Confirmation prompts and file dialogs
+prompt.quit:
+  en: "%{count} file(s) have unsaved changes. Quit without saving?"
+  ja: "未保存のファイルが %{count} 個あります。保存せずに終了しますか？"
+prompt.quit_confirm:
+  en: "Quit Without Saving"
+  ja: "保存せずに終了"
+prompt.close_tab:
+  en: "%{title} has unsaved changes. Close it?"
+  ja: "%{title} は保存されていません。閉じますか？"
+prompt.close_tab_detail:
+  en: "Your changes will be lost."
+  ja: "閉じると変更は失われます。"
+prompt.close_confirm:
+  en: "Close Without Saving"
+  ja: "保存せずに閉じる"
+prompt.cancel:
+  en: "Cancel"
+  ja: "キャンセル"
+
+dialog.open:
+  en: "Open"
+  ja: "開く"
+dialog.save_as:
+  en: "Save As"
+  ja: "名前を付けて保存"
+dialog.filter_csv_tsv:
+  en: "CSV / TSV files"
+  ja: "CSV / TSV ファイル"
+dialog.filter_csv:
+  en: "CSV (comma-separated)"
+  ja: "CSV（カンマ区切り）"
+dialog.filter_tsv:
+  en: "TSV (tab-separated)"
+  ja: "TSV（タブ区切り）"
+dialog.filter_all:
+  en: "All files"
+  ja: "すべてのファイル"
+
+# Empty state
+empty.open_hint:
+  en: "Press Ctrl+O to open a file"
+  ja: "Ctrl+O でファイルを開く"
+empty.other_ways:
+  en: "You can also drop files here"
+  ja: "ウィンドウにファイルをドロップして開くこともできます"

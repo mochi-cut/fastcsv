@@ -1,0 +1,215 @@
+//! Keybinding precedence: `CellEditor > Input` (and sibling `> Input` scopes) override `gpui-component`'s `"Input"` bindings.
+
+use std::path::PathBuf;
+
+use gpui_kit::{Action, App, KeyBinding, actions, component::input};
+
+pub const WORKSPACE: &str = "Workspace";
+pub const EDITOR: &str = "CsvEditor";
+pub const GRID: &str = "Grid";
+pub const CELL_EDITOR: &str = "CellEditor";
+/// Wraps the multi-line edit box in the cell preview bar.
+pub const CELL_PREVIEW: &str = "CellPreview";
+pub const FIND_BAR: &str = "FindBar";
+pub const FIND_QUERY: &str = "FindQuery";
+pub const REPLACE_QUERY: &str = "ReplaceQuery";
+pub const GOTO_LINE: &str = "GoToLine";
+pub const NAME_BOX: &str = "NameBox";
+
+actions!(workspace, [Open, Save, SaveAs, CloseTab, NextTab, PrevTab, Quit, ClearRecent]);
+
+/// Opens an entry from File > Open Recent; menu-only, so it is not loadable from keymap JSON.
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = workspace, no_json)]
+pub struct OpenRecent {
+    pub path: PathBuf,
+}
+
+actions!(
+    view,
+    [ZoomIn, ZoomOut, ResetZoom, ThemeSystem, ThemeLight, ThemeDark, LanguageSystem, LanguageEnglish, LanguageJapanese]
+);
+
+actions!(
+    csv_editor,
+    [
+        MoveUp,
+        MoveDown,
+        MoveLeft,
+        MoveRight,
+        SelectUp,
+        SelectDown,
+        SelectLeft,
+        SelectRight,
+        MoveToEdgeUp,
+        MoveToEdgeDown,
+        MoveToEdgeLeft,
+        MoveToEdgeRight,
+        SelectToEdgeUp,
+        SelectToEdgeDown,
+        SelectToEdgeLeft,
+        SelectToEdgeRight,
+        MoveToRowStart,
+        MoveToStart,
+        MoveToEnd,
+        PageUp,
+        PageDown,
+        SelectPageUp,
+        SelectPageDown,
+        SelectAll,
+        SelectRows,
+        SelectColumns,
+        EditCell,
+        ClearAndEdit,
+        ClearCells,
+        Copy,
+        Cut,
+        Paste,
+        Undo,
+        Redo,
+        /// Inserts columns when full columns are selected, otherwise rows.
+        InsertCells,
+        /// Deletes columns when full columns are selected, otherwise rows.
+        DeleteCells,
+        InsertRowAbove,
+        InsertRowBelow,
+        DeleteRows,
+        InsertColumnLeft,
+        InsertColumnRight,
+        DeleteColumns,
+        MoveColumnsLeft,
+        MoveColumnsRight,
+        MoveRowsUp,
+        MoveRowsDown,
+        RenameColumn,
+        AutoFitColumns,
+        ToggleHeader,
+        ToggleCellPreview,
+        OpenFind,
+        OpenReplace,
+        FindNext,
+        FindPrev,
+        OpenGoToLine,
+        ConfirmNameBox,
+        CancelNameBox,
+        CloseBar,
+        KeepMyChanges,
+    ]
+);
+
+actions!(find_bar, [ToggleCaseSensitive, ToggleWholeCell, ToggleRegex, ReplaceNext, ReplaceAll, ConfirmGoToLine]);
+
+actions!(cell_editor, [CommitDown, CommitUp, CommitRight, CommitLeft, CancelEdit]);
+
+pub fn bind_keys(cx: &mut App) {
+    let ws = Some(WORKSPACE);
+    let ed = Some(EDITOR);
+    let grid = Some(GRID);
+    let cell_input = Some("CellEditor > Input");
+    let preview_input = Some("CellPreview > Input");
+    let find_query = Some("FindQuery > Input");
+    let replace_query = Some("ReplaceQuery > Input");
+    let bar_input = Some("FindBar > Input");
+    let goto_input = Some("GoToLine > Input");
+    let name_box_input = Some("NameBox > Input");
+    cx.bind_keys([
+        KeyBinding::new("ctrl-o", Open, ws),
+        KeyBinding::new("ctrl-s", Save, ws),
+        KeyBinding::new("ctrl-shift-s", SaveAs, ws),
+        KeyBinding::new("ctrl-w", CloseTab, ws),
+        KeyBinding::new("ctrl-tab", NextTab, ws),
+        KeyBinding::new("ctrl-shift-tab", PrevTab, ws),
+        // On Windows, shifted symbols arrive as the shifted char (US Ctrl+Shift+= and JIS Ctrl+Shift+; -> "ctrl-+"; JIS Ctrl+Shift+- -> "ctrl-=").
+        // Unshifted "ctrl-;" covers the JIS `;+` key. The last binding registered is shown in menus.
+        KeyBinding::new("ctrl-+", ZoomIn, ws),
+        KeyBinding::new("ctrl-;", ZoomIn, ws),
+        KeyBinding::new("ctrl-=", ZoomIn, ws),
+        KeyBinding::new("ctrl--", ZoomOut, ws),
+        KeyBinding::new("ctrl-0", ResetZoom, ws),
+        KeyBinding::new("ctrl-f", OpenFind, ed),
+        KeyBinding::new("ctrl-h", OpenReplace, ed),
+        KeyBinding::new("f3", FindNext, ed),
+        KeyBinding::new("shift-f3", FindPrev, ed),
+        KeyBinding::new("ctrl-g", OpenGoToLine, ed),
+        KeyBinding::new("up", MoveUp, grid),
+        KeyBinding::new("down", MoveDown, grid),
+        KeyBinding::new("left", MoveLeft, grid),
+        KeyBinding::new("right", MoveRight, grid),
+        KeyBinding::new("enter", MoveDown, grid),
+        KeyBinding::new("shift-enter", MoveUp, grid),
+        KeyBinding::new("tab", MoveRight, grid),
+        KeyBinding::new("shift-tab", MoveLeft, grid),
+        KeyBinding::new("shift-up", SelectUp, grid),
+        KeyBinding::new("shift-down", SelectDown, grid),
+        KeyBinding::new("shift-left", SelectLeft, grid),
+        KeyBinding::new("shift-right", SelectRight, grid),
+        KeyBinding::new("ctrl-up", MoveToEdgeUp, grid),
+        KeyBinding::new("ctrl-down", MoveToEdgeDown, grid),
+        KeyBinding::new("ctrl-left", MoveToEdgeLeft, grid),
+        KeyBinding::new("ctrl-right", MoveToEdgeRight, grid),
+        KeyBinding::new("ctrl-shift-up", SelectToEdgeUp, grid),
+        KeyBinding::new("ctrl-shift-down", SelectToEdgeDown, grid),
+        KeyBinding::new("ctrl-shift-left", SelectToEdgeLeft, grid),
+        KeyBinding::new("ctrl-shift-right", SelectToEdgeRight, grid),
+        KeyBinding::new("home", MoveToRowStart, grid),
+        KeyBinding::new("ctrl-home", MoveToStart, grid),
+        KeyBinding::new("ctrl-end", MoveToEnd, grid),
+        KeyBinding::new("pageup", PageUp, grid),
+        KeyBinding::new("pagedown", PageDown, grid),
+        KeyBinding::new("shift-pageup", SelectPageUp, grid),
+        KeyBinding::new("shift-pagedown", SelectPageDown, grid),
+        KeyBinding::new("ctrl-a", SelectAll, grid),
+        KeyBinding::new("shift-space", SelectRows, grid),
+        KeyBinding::new("ctrl-space", SelectColumns, grid),
+        KeyBinding::new("escape", CloseBar, grid),
+        KeyBinding::new("f2", EditCell, grid),
+        KeyBinding::new("delete", ClearCells, grid),
+        KeyBinding::new("backspace", ClearAndEdit, grid),
+        KeyBinding::new("ctrl-c", Copy, grid),
+        KeyBinding::new("ctrl-x", Cut, grid),
+        KeyBinding::new("ctrl-v", Paste, grid),
+        KeyBinding::new("ctrl-z", Undo, grid),
+        KeyBinding::new("ctrl-shift-z", Redo, grid),
+        // Registered last so Ctrl+Y takes precedence and is shown in menus.
+        KeyBinding::new("ctrl-y", Redo, grid),
+        // Same JIS/US shifted-symbol variants as ZoomIn; uses Ctrl+Alt since Ctrl+=/- are reserved for zoom.
+        KeyBinding::new("ctrl-alt-+", InsertCells, grid),
+        KeyBinding::new("ctrl-alt-;", InsertCells, grid),
+        KeyBinding::new("ctrl-alt-=", InsertCells, grid),
+        KeyBinding::new("ctrl-alt--", DeleteCells, grid),
+        KeyBinding::new("ctrl-enter", InsertRowBelow, grid),
+        KeyBinding::new("ctrl-shift-enter", InsertRowAbove, grid),
+        KeyBinding::new("ctrl-shift-k", DeleteRows, grid),
+        KeyBinding::new("alt-up", MoveRowsUp, grid),
+        KeyBinding::new("alt-down", MoveRowsDown, grid),
+        KeyBinding::new("alt-left", MoveColumnsLeft, grid),
+        KeyBinding::new("alt-right", MoveColumnsRight, grid),
+        KeyBinding::new("ctrl-shift-h", ToggleHeader, grid),
+        KeyBinding::new("ctrl-shift-u", ToggleCellPreview, grid),
+        KeyBinding::new("enter", CommitDown, cell_input),
+        KeyBinding::new("shift-enter", CommitUp, cell_input),
+        KeyBinding::new("tab", CommitRight, cell_input),
+        KeyBinding::new("shift-tab", CommitLeft, cell_input),
+        KeyBinding::new("escape", CancelEdit, cell_input),
+        // The preview bar's edit box commits like the cell editor; Alt+Enter inserts a line break, as in Excel.
+        KeyBinding::new("enter", CommitDown, preview_input),
+        KeyBinding::new("shift-enter", CommitUp, preview_input),
+        KeyBinding::new("tab", CommitRight, preview_input),
+        KeyBinding::new("shift-tab", CommitLeft, preview_input),
+        KeyBinding::new("escape", CancelEdit, preview_input),
+        KeyBinding::new("alt-enter", input::Enter { secondary: false, shift: false }, preview_input),
+        KeyBinding::new("enter", FindNext, find_query),
+        KeyBinding::new("shift-enter", FindPrev, find_query),
+        KeyBinding::new("enter", ReplaceNext, replace_query),
+        KeyBinding::new("ctrl-alt-enter", ReplaceAll, bar_input),
+        KeyBinding::new("escape", CloseBar, bar_input),
+        KeyBinding::new("escape", CloseBar, Some(FIND_BAR)),
+        KeyBinding::new("alt-c", ToggleCaseSensitive, Some(FIND_BAR)),
+        KeyBinding::new("alt-w", ToggleWholeCell, Some(FIND_BAR)),
+        KeyBinding::new("alt-r", ToggleRegex, Some(FIND_BAR)),
+        KeyBinding::new("enter", ConfirmGoToLine, goto_input),
+        KeyBinding::new("escape", CloseBar, goto_input),
+        KeyBinding::new("enter", ConfirmNameBox, name_box_input),
+        KeyBinding::new("escape", CancelNameBox, name_box_input),
+    ]);
+}
