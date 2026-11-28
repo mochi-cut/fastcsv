@@ -970,6 +970,10 @@ mod windows_ipc {
         let thread = std::thread::Builder::new()
             .name("fastcsv-ipc".into())
             .spawn(move || {
+                // Move the whole handle in. The body only reads `pipe.0`, so the closure would otherwise
+                // capture just that copied integer, and `pipe` would drop (closing the pipe) as soon as
+                // `spawn_listener` returned, leaving no primary to forward to.
+                let pipe = pipe;
                 while !thread_state.stopped.load(Ordering::Acquire) {
                     // SAFETY: `pipe.0` is an exclusively owned valid server named-pipe handle.
                     let connected = unsafe { ConnectNamedPipe(pipe.0, std::ptr::null_mut()) };
