@@ -54,16 +54,13 @@ fn cli_unknown_flag_exits_two() {
 }
 
 #[test]
+// Debug binaries say nothing about the shipped size: Linux embeds the debug info (over 1 GiB), while Windows
+// moves it to a separate PDB. CI's release-check job runs this test with `--release`.
+#[cfg_attr(debug_assertions, ignore = "binary size is only budgeted for release builds")]
 fn binary_size_within_budget() {
     let size = std::fs::metadata(BIN).expect("failed to stat fastcsv executable").len();
     let mib = size as f64 / (1024.0 * 1024.0);
-    let default_max: u64 = if cfg!(debug_assertions) {
-        120 * 1024 * 1024
-    } else if cfg!(target_os = "windows") {
-        40 * 1024 * 1024
-    } else {
-        50 * 1024 * 1024
-    };
+    let default_max: u64 = if cfg!(target_os = "windows") { 40 * 1024 * 1024 } else { 50 * 1024 * 1024 };
     let max_bytes =
         std::env::var("FASTCSV_MAX_BIN_BYTES").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(default_max);
 

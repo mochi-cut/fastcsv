@@ -56,7 +56,7 @@ jobs:
       - name: Validate Linux desktop & AppStream metadata
         run: |
           desktop-file-validate packaging/linux/fastcsv.desktop
-          appstreamcli validate --no-net packaging/linux/io.github.mochi-cut.fastcsv.metainfo.xml
+          appstreamcli validate --no-net packaging/linux/io.github.mochi_cut.fastcsv.metainfo.xml
 
       - name: Validate packaging shell scripts
         run: |

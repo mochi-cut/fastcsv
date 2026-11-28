@@ -46,7 +46,7 @@ depends = "$auto"
 assets = [
     ["target/release/fastcsv", "usr/bin/fastcsv", "755"],
     ["../../packaging/linux/fastcsv.desktop", "usr/share/applications/fastcsv.desktop", "644"],
-    ["../../packaging/linux/io.github.mochi-cut.fastcsv.metainfo.xml", "usr/share/metainfo/io.github.mochi-cut.fastcsv.metainfo.xml", "644"],
+    ["../../packaging/linux/io.github.mochi_cut.fastcsv.metainfo.xml", "usr/share/metainfo/io.github.mochi_cut.fastcsv.metainfo.xml", "644"],
     ["../../assets/icons/fastcsv-16.png", "usr/share/icons/hicolor/16x16/apps/fastcsv.png", "644"],
     ["../../assets/icons/fastcsv-32.png", "usr/share/icons/hicolor/32x32/apps/fastcsv.png", "644"],
     ["../../assets/icons/fastcsv-48.png", "usr/share/icons/hicolor/48x48/apps/fastcsv.png", "644"],
@@ -61,7 +61,7 @@ auto-req = "no"
 assets = [
     { source = "target/release/fastcsv", dest = "/usr/bin/fastcsv", mode = "755" },
     { source = "../../packaging/linux/fastcsv.desktop", dest = "/usr/share/applications/fastcsv.desktop", mode = "644" },
-    { source = "../../packaging/linux/io.github.mochi-cut.fastcsv.metainfo.xml", dest = "/usr/share/metainfo/io.github.mochi-cut.fastcsv.metainfo.xml", mode = "644" },
+    { source = "../../packaging/linux/io.github.mochi_cut.fastcsv.metainfo.xml", dest = "/usr/share/metainfo/io.github.mochi_cut.fastcsv.metainfo.xml", mode = "644" },
     { source = "../../assets/icons/fastcsv-16.png", dest = "/usr/share/icons/hicolor/16x16/apps/fastcsv.png", mode = "644" },
     { source = "../../assets/icons/fastcsv-32.png", dest = "/usr/share/icons/hicolor/32x32/apps/fastcsv.png", mode = "644" },
     { source = "../../assets/icons/fastcsv-48.png", dest = "/usr/share/icons/hicolor/48x48/apps/fastcsv.png", mode = "644" },

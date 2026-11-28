@@ -26,7 +26,7 @@ if [[ ! -f "$BIN_PATH" ]]; then
 fi
 
 DESKTOP_FILE="packaging/linux/fastcsv.desktop"
-METAINFO_FILE="packaging/linux/io.github.mochi-cut.fastcsv.metainfo.xml"
+METAINFO_FILE="packaging/linux/io.github.mochi_cut.fastcsv.metainfo.xml"
 ICON_SIZES=(16 32 48 64 128 256 512)
 
 for f in "$DESKTOP_FILE" "$METAINFO_FILE"; do
@@ -55,7 +55,7 @@ mkdir -p \
 install -Dm755 "$BIN_PATH" "$APPDIR/usr/bin/fastcsv"
 install -Dm644 "$DESKTOP_FILE" "$APPDIR/usr/share/applications/fastcsv.desktop"
 install -Dm644 "$DESKTOP_FILE" "$APPDIR/fastcsv.desktop"
-install -Dm644 "$METAINFO_FILE" "$APPDIR/usr/share/metainfo/io.github.mochi-cut.fastcsv.metainfo.xml"
+install -Dm644 "$METAINFO_FILE" "$APPDIR/usr/share/metainfo/io.github.mochi_cut.fastcsv.metainfo.xml"
 
 for size in "${ICON_SIZES[@]}"; do
   install -Dm644 \
