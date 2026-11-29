@@ -195,11 +195,25 @@ fn apply(doc: &mut Document, op: &Edit) {
     }
 }
 
+/// Whether the transaction into history depth `d` kept the written output; only header toggles may.
+fn keeps_output(outputs: &[Vec<u8>], header_only: &[bool], d: usize) -> bool {
+    header_only[d] && outputs[d - 1] == outputs[d]
+}
+
+/// The document is clean exactly when every transaction between the save point and `depth` kept the output.
+fn expect_clean(saved: Option<usize>, depth: usize, outputs: &[Vec<u8>], header_only: &[bool]) -> bool {
+    saved.is_some_and(|s| (s.min(depth) + 1..=s.max(depth)).all(|d| keeps_output(outputs, header_only, d)))
+}
+
 fn check_sequence(rows: Dataset, ops: Vec<Edit>, dialect: Dialect, trailing: bool) {
     let (bytes, _, _) = encode(&rows, &dialect, trailing);
     let mut doc = Document::from_bytes(bytes, Some(dialect));
     let initial = state(&doc);
     let mut history = vec![initial.clone()];
+    // Written bytes at each history depth, and whether the transaction into it only toggled the header.
+    let mut outputs = vec![write(&doc).0];
+    let mut header_only = vec![false];
+    let mut saved_bytes = outputs[0].clone();
     let mut depth = 0usize;
     let mut saved = Some(0usize);
     let mut frozen = Vec::new();
@@ -216,7 +230,8 @@ fn check_sequence(rows: Dataset, ops: Vec<Edit>, dialect: Dialect, trailing: boo
             Edit::Save => {
                 doc.save(Some(&path)).unwrap();
                 saved = Some(depth);
-                assert_eq!(std::fs::read(&path).unwrap(), write(&doc).0);
+                saved_bytes = std::fs::read(&path).unwrap();
+                assert_eq!(saved_bytes, write(&doc).0);
                 assert_eq!(doc.path(), Some(path.as_path()));
             }
             Edit::Undo => {
@@ -245,10 +260,16 @@ fn check_sequence(rows: Dataset, ops: Vec<Edit>, dialect: Dialect, trailing: boo
                 }
                 if actual_depth == depth + 1 {
                     if saved.is_some_and(|s| s > depth) {
-                        saved = None;
+                        // The save point was on the discarded redo branch; it moves here when every
+                        // discarded step back to it kept the output, and is lost otherwise.
+                        saved = expect_clean(saved, depth, &outputs, &header_only).then_some(depth);
                     }
                     history.truncate(depth + 1);
+                    outputs.truncate(depth + 1);
+                    header_only.truncate(depth + 1);
                     history.push(after);
+                    outputs.push(write(&doc).0);
+                    header_only.push(matches!(op, Edit::Header(_)));
                     depth += 1;
                 } else {
                     assert_eq!(actual_depth, depth);
@@ -257,7 +278,14 @@ fn check_sequence(rows: Dataset, ops: Vec<Edit>, dialect: Dialect, trailing: boo
             }
         }
         assert_eq!(state(&doc), history[depth], "step={step}, op={op:?}");
-        assert_eq!(doc.is_dirty(), saved != Some(depth), "step={step}, op={op:?}, saved={saved:?}, depth={depth}");
+        assert_eq!(
+            doc.is_dirty(),
+            !expect_clean(saved, depth, &outputs, &header_only),
+            "step={step}, op={op:?}, saved={saved:?}, depth={depth}"
+        );
+        if !doc.is_dirty() {
+            assert_eq!(write(&doc).0, saved_bytes, "a clean document must write the saved file, step={step}");
+        }
         let (bytes, stats) = write(&doc);
         assert_stats(&bytes, &stats, doc.dialect());
         assert_conversions(&doc);
@@ -273,14 +301,14 @@ fn check_sequence(rows: Dataset, ops: Vec<Edit>, dialect: Dialect, trailing: boo
     while doc.undo().is_some() {
         depth -= 1;
         assert_eq!(state(&doc), history[depth]);
-        assert_eq!(doc.is_dirty(), saved != Some(depth));
+        assert_eq!(doc.is_dirty(), !expect_clean(saved, depth, &outputs, &header_only));
     }
     assert_eq!(state(&doc), initial);
-    assert_eq!(doc.is_dirty(), saved != Some(0));
+    assert_eq!(doc.is_dirty(), !expect_clean(saved, 0, &outputs, &header_only));
     for (d, expected_state) in history.iter().enumerate().skip(1) {
         assert!(doc.redo().is_some());
         assert_eq!(&state(&doc), expected_state);
-        assert_eq!(doc.is_dirty(), saved != Some(d));
+        assert_eq!(doc.is_dirty(), !expect_clean(saved, d, &outputs, &header_only));
     }
     for _ in final_depth + 1..history.len() {
         assert!(doc.undo().is_some());

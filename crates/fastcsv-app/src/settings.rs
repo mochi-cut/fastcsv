@@ -1,9 +1,9 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui_kit::{App, Global};
 use serde::{Deserialize, Serialize};
 
-use crate::i18n::Language;
+use crate::{i18n::Language, store};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -41,35 +41,20 @@ impl Settings {
         Some(dir.join("settings.json"))
     }
 
-    /// One-way read fallback for configs saved under the legacy `fast-csv` directory name.
-    fn legacy_path() -> Option<PathBuf> {
-        if std::env::var_os("FASTCSV_CONFIG_DIR").is_some() {
-            return None;
-        }
-        Some(dirs::config_dir()?.join("fast-csv").join("settings.json"))
-    }
-
-    fn load_from_paths(primary: Option<PathBuf>, legacy: Option<PathBuf>) -> Self {
-        let read = |path: PathBuf| {
-            let text = std::fs::read_to_string(path).ok()?;
-            serde_json::from_str::<Self>(&text).ok()
-        };
-        let mut settings = primary.and_then(read).or_else(|| legacy.and_then(read)).unwrap_or_default();
+    /// Missing or unreadable files yield the defaults.
+    fn load_from(path: &Path) -> Self {
+        let mut settings: Self = store::load_json(path);
         settings.zoom = clamp_zoom(settings.zoom);
         settings
     }
 
     pub fn load() -> Self {
-        Self::load_from_paths(Self::path(), Self::legacy_path())
+        Self::path().map(|path| Self::load_from(&path)).unwrap_or_default()
     }
 
     fn save(&self) {
         let Some(path) = Self::path() else { return };
-        let result = path
-            .parent()
-            .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|_| std::fs::write(&path, serde_json::to_string_pretty(self).unwrap_or_default()));
-        if let Err(e) = result {
+        if let Err(e) = store::save_json(&path, self) {
             log::warn!("failed to save settings to {}: {e}", path.display());
         }
     }
@@ -126,25 +111,19 @@ mod tests {
     }
 
     #[test]
-    fn loads_primary_or_falls_back_to_legacy_config() {
+    fn loads_saved_settings_or_defaults() {
         let root = tempfile::tempdir().unwrap();
-        let primary = root.path().join("fastcsv").join("settings.json");
-        let legacy = root.path().join("fast-csv").join("settings.json");
+        let path = root.path().join("settings.json");
+        assert_eq!(Settings::load_from(&path), Settings::default(), "missing file loads defaults");
 
-        assert_eq!(Settings::load_from_paths(Some(primary.clone()), Some(legacy.clone())), Settings::default());
-
-        std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
-        std::fs::write(&legacy, r#"{"theme":"dark","language":"ja","zoom":1.5}"#).unwrap();
+        std::fs::write(&path, r#"{"theme":"light","language":"en","zoom":9}"#).unwrap();
         assert_eq!(
-            Settings::load_from_paths(Some(primary.clone()), Some(legacy.clone())),
-            Settings { theme: ThemeChoice::Dark, language: Language::Ja, zoom: 1.5 }
+            Settings::load_from(&path),
+            Settings { theme: ThemeChoice::Light, language: Language::En, zoom: 3.0 },
+            "zoom is clamped on load"
         );
 
-        std::fs::create_dir_all(primary.parent().unwrap()).unwrap();
-        std::fs::write(&primary, r#"{"theme":"light","language":"en","zoom":0.9}"#).unwrap();
-        assert_eq!(
-            Settings::load_from_paths(Some(primary), Some(legacy)),
-            Settings { theme: ThemeChoice::Light, language: Language::En, zoom: 0.9 }
-        );
+        std::fs::write(&path, "{ not json").unwrap();
+        assert_eq!(Settings::load_from(&path), Settings::default(), "corrupt file loads defaults");
     }
 }

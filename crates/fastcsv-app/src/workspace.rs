@@ -15,13 +15,15 @@ use gpui_kit::{
 
 use crate::{
     actions::*,
-    editor::{CsvEditor, DiskStamp, EditorEvent},
+    editor::{CsvEditor, DiskStamp, EditorEvent, SelectionStats},
+    file_state::{FileStates, FileView},
     find::FindState,
     i18n::{self, Language},
     menu_bar::MenuBar,
     menus,
     palette::{self, Palette},
     recent::{self, RecentFiles},
+    session::Session,
     settings::{self, Settings, ThemeChoice},
     single_instance::RequestReceiver,
 };
@@ -58,6 +60,14 @@ fn drop_slot(tabs: &[Bounds<Pixels>], index: usize, left: Pixels) -> Option<usiz
     (slot != index && slot != index + 1).then_some(slot)
 }
 
+/// Opens `path` in the header mode it was last viewed with, if known, else in the default mode.
+fn open_document(path: &Path, has_header: Option<bool>) -> anyhow::Result<Document> {
+    Ok(match has_header {
+        Some(has_header) => Document::open_with_header(path, has_header)?,
+        None => Document::open(path)?,
+    })
+}
+
 pub struct Workspace {
     tabs: Vec<Entity<CsvEditor>>,
     active: usize,
@@ -73,13 +83,20 @@ pub struct Workspace {
     dialog_open: bool,
     menu_bar: Entity<MenuBar>,
     pub(crate) find: FindState,
+    /// The tabs as last written to `session.json`, or `None` when this window does not own the session.
+    session: Option<Session>,
+    /// Set while the last session's tabs are reopening, so a partial tab list is never saved.
+    restoring: bool,
     _open_requests_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl Workspace {
+    /// Opens `paths`, after the tabs of `session` when given; with `session`, this window also keeps
+    /// `session.json` up to date as tabs open, close and move.
     pub fn new(
         paths: Vec<PathBuf>,
+        session: Option<Session>,
         open_requests: Option<RequestReceiver>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -105,12 +122,19 @@ impl Workspace {
             dialog_open: false,
             menu_bar: MenuBar::new(cx),
             find: FindState::default(),
+            session: session.clone(),
+            restoring: false,
             _open_requests_task: None,
             _subscriptions: vec![appearance, forward_focus],
         };
         window.focus(&this.empty_focus, cx);
-        for path in paths {
-            this.open_path(path, window, cx);
+        match session.filter(|s| !s.tabs.is_empty()) {
+            Some(last) => this.restore_session(last, paths, window, cx),
+            None => {
+                for path in paths {
+                    this.open_path(path, window, cx);
+                }
+            }
         }
         if let Some(mut rx) = open_requests {
             this._open_requests_task = Some(cx.spawn_in(window, async move |this, cx| {
@@ -146,6 +170,7 @@ impl Workspace {
     fn confirm_quit(tabs: &[Entity<CsvEditor>], window: &mut Window, cx: &mut App) -> bool {
         let dirty = tabs.iter().filter(|t| t.read(cx).is_dirty()).count();
         if dirty == 0 {
+            Self::remember_views(tabs, cx);
             return true;
         }
         let answer = window.prompt(
@@ -155,13 +180,38 @@ impl Workspace {
             &[PromptButton::new(tr!("prompt.quit_confirm")), PromptButton::cancel(tr!("prompt.cancel"))],
             cx,
         );
+        let tabs = tabs.to_vec();
         cx.spawn(async move |cx| {
             if answer.await == Ok(0) {
-                cx.update(|cx| cx.quit());
+                cx.update(|cx| {
+                    Self::remember_views(&tabs, cx);
+                    cx.quit();
+                });
             }
         })
         .detach();
         false
+    }
+
+    /// Remembers how each of `tabs` is viewed, so reopening its file later restores it.
+    fn remember_views(tabs: &[Entity<CsvEditor>], cx: &mut App) {
+        let views: Vec<_> = tabs
+            .iter()
+            .filter_map(|t| {
+                let ed = t.read(cx);
+                Some((ed.path()?, ed.view_state()))
+            })
+            .collect();
+        if views.is_empty() {
+            return;
+        }
+        FileStates::update(cx, |states| {
+            let mut changed = false;
+            for (path, view) in views {
+                changed |= states.record(&path, view);
+            }
+            changed
+        });
     }
 
     pub(crate) fn active_editor(&self) -> Option<&Entity<CsvEditor>> {
@@ -170,9 +220,7 @@ impl Workspace {
 
     pub fn open_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let key = recent::file_key(&path);
-        if let Some(i) =
-            self.tabs.iter().position(|t| t.read(cx).path().as_deref().is_some_and(|p| recent::file_key(p) == key))
-        {
+        if let Some(i) = self.tab_index_of(&path, cx) {
             self.remember(&path, cx);
             self.activate(i, window, cx);
             return;
@@ -183,10 +231,12 @@ impl Workspace {
         self.opening.push(path.clone());
         self.message = Some(tr!("msg.opening", path = path.display().to_string()).into());
         cx.notify();
+        let view = FileStates::get(cx).view(&path).cloned();
         let task = cx.background_spawn({
             let path = path.clone();
+            let has_header = view.as_ref().map(|v| v.has_header);
             async move {
-                let doc = Document::open(&path)?;
+                let doc = open_document(&path, has_header)?;
                 let stamp = DiskStamp::of(&path);
                 anyhow::Ok((doc, stamp))
             }
@@ -197,12 +247,7 @@ impl Workspace {
                 this.opening.retain(|p| *p != path);
                 match result {
                     Ok((doc, stamp)) => {
-                        let editor = cx.new(|cx| CsvEditor::new(doc, stamp, cx));
-                        this._subscriptions.push(cx.subscribe(&editor, |this, editor, _: &EditorEvent, cx| {
-                            this.on_editor_changed(&editor, cx);
-                            cx.notify();
-                        }));
-                        this._subscriptions.push(cx.observe(&editor, |_, _, cx| cx.notify()));
+                        let editor = this.new_editor(doc, stamp, view, cx);
                         this.tabs.push(editor);
                         this.message = None;
                         this.remember(&path, cx);
@@ -219,6 +264,106 @@ impl Workspace {
         .detach();
     }
 
+    /// Creates the tab's editor, restoring `view` (opened with `open_document` using the same view).
+    fn new_editor(
+        &mut self,
+        doc: Document,
+        stamp: Option<DiskStamp>,
+        view: Option<FileView>,
+        cx: &mut Context<Self>,
+    ) -> Entity<CsvEditor> {
+        let editor = cx.new(|cx| {
+            let mut ed = CsvEditor::new(doc, stamp, cx);
+            if let Some(view) = view {
+                ed.restore_view(view, cx);
+            }
+            ed
+        });
+        self._subscriptions.push(cx.subscribe(&editor, |this, editor, _: &EditorEvent, cx| {
+            this.on_editor_changed(&editor, cx);
+            cx.notify();
+        }));
+        self._subscriptions.push(cx.observe(&editor, |_, _, cx| cx.notify()));
+        editor
+    }
+
+    fn tab_index_of(&self, path: &Path, cx: &App) -> Option<usize> {
+        let key = recent::file_key(path);
+        self.tabs.iter().position(|t| t.read(cx).path().as_deref().is_some_and(|p| recent::file_key(p) == key))
+    }
+
+    /// Reopens the last session's tabs in their saved order, then opens `then_open` (the files given on
+    /// the command line) after them. Files that can no longer be opened are left out.
+    fn restore_session(&mut self, last: Session, then_open: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        self.restoring = true;
+        let Session { tabs, active } = last;
+        let views: Vec<Option<FileView>> = tabs.iter().map(|p| FileStates::get(cx).view(p).cloned()).collect();
+        let task = cx.background_spawn(async move {
+            tabs.into_iter()
+                .zip(views)
+                .enumerate()
+                .filter_map(|(i, (path, view))| match open_document(&path, view.as_ref().map(|v| v.has_header)) {
+                    Ok(doc) => Some((i == active, doc, DiskStamp::of(&path), view)),
+                    Err(e) => {
+                        log::warn!("not restoring {}: {e:#}", path.display());
+                        None
+                    }
+                })
+                .collect::<Vec<_>>()
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let opened = task.await;
+            this.update_in(cx, |this, window, cx| {
+                this.restoring = false;
+                let open_before = this.tabs.len();
+                let mut restored: Vec<Entity<CsvEditor>> = Vec::new();
+                let mut restored_active = 0;
+                for (was_active, doc, stamp, view) in opened {
+                    // A file opened meanwhile (e.g. forwarded from another launch) keeps its tab.
+                    let path = doc.path().map(Path::to_path_buf);
+                    if path.as_deref().is_some_and(|p| this.tab_index_of(p, cx).is_some()) {
+                        continue;
+                    }
+                    if was_active {
+                        restored_active = restored.len();
+                    }
+                    let editor = this.new_editor(doc, stamp, view, cx);
+                    restored.push(editor);
+                }
+                log::info!("restored {} tab(s) from the last session", restored.len());
+                let count = restored.len();
+                this.tabs.splice(0..0, restored);
+                if open_before > 0 {
+                    // Keep the tab that was opened meanwhile in front.
+                    this.active += count;
+                    this.activate(this.active, window, cx);
+                } else if count > 0 {
+                    this.activate(restored_active, window, cx);
+                } else {
+                    this.persist_session(cx);
+                }
+                for path in then_open {
+                    this.open_path(path, window, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Writes the open tabs to `session.json` when they differ from what was last written. Only the
+    /// window that owns the session does this, and not while it is still restoring it.
+    fn persist_session(&mut self, cx: &App) {
+        if self.restoring || self.session.is_none() {
+            return;
+        }
+        let current = Session::capture(self.tabs.iter().map(|t| t.read(cx).path()), self.active);
+        if self.session.as_ref() != Some(&current) {
+            current.save();
+            self.session = Some(current);
+        }
+    }
+
     fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let old = self.active_editor().cloned();
         if let Some(old) = &old {
@@ -229,6 +374,7 @@ impl Workspace {
         let tab_changed = old.as_ref() != new.as_ref();
         if tab_changed && let Some(old) = old {
             old.update(cx, |ed, cx| ed.set_search_highlights(Arc::default(), cx));
+            Self::remember_views(&[old], cx);
         }
         if let Some(editor) = &new {
             editor.update(cx, |ed, cx| ed.focus(window, cx));
@@ -236,6 +382,7 @@ impl Workspace {
         if tab_changed || self.find.needs_sync(new.as_ref().map(Entity::entity_id)) {
             self.sync_find_to_active_tab(cx);
         }
+        self.persist_session(cx);
         cx.notify();
     }
 
@@ -330,6 +477,7 @@ impl Workspace {
                 });
                 if saved {
                     this.remember(&path, cx);
+                    this.persist_session(cx);
                 }
             });
         })
@@ -396,10 +544,12 @@ impl Workspace {
     fn remove_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let removed = self.tabs.remove(index);
         removed.update(cx, |ed, cx| ed.set_search_highlights(Arc::default(), cx));
+        Self::remember_views(std::slice::from_ref(&removed), cx);
         if self.tabs.is_empty() {
             self.active = 0;
             self.close_bar(window, cx);
             window.focus(&self.empty_focus, cx);
+            self.persist_session(cx);
             cx.notify();
         } else {
             let next = if self.active > index { self.active - 1 } else { self.active };
@@ -517,7 +667,7 @@ impl Workspace {
                     .size(px(22.))
                     .rounded_sm()
                     .text_color(palette.muted_foreground)
-                    .hover(|d| d.bg(palette.hover).text_color(palette.foreground))
+                    .hover(|d| d.bg(palette.hover).text_color(palette.hover_foreground))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
                         if !this.tab_drag.is_some_and(|d| d.moving) {
@@ -547,12 +697,8 @@ impl Workspace {
                     .text_sm()
                     // Reserve the 1px bottom border height so tab text and the close button stay at the same Y as inactive tabs.
                     .when(active, |d| d.pb(px(1.)).bg(palette.background).text_color(palette.tab_active_foreground))
-                    .when(!active, |d| {
-                        d.border_b_1()
-                            .bg(palette.tab)
-                            .text_color(palette.tab_foreground)
-                            .hover(|d| d.bg(palette.tab_active.opacity(0.5)))
-                    })
+                    // Tabs keep their color on hover; only the close button inside reacts.
+                    .when(!active, |d| d.border_b_1().bg(palette.tab).text_color(palette.tab_foreground))
                     // The carried tab stays in its slot, faded, until it is dropped elsewhere.
                     .when(carried.is_some_and(|d| d.index == i), |d| d.opacity(0.4))
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -729,21 +875,7 @@ impl Workspace {
                 let active = ed.selection.active();
                 left.push(format!("{}:{}", doc.line_of(active.row), active.col + 1));
             }
-            if stats.cells > 1 {
-                let mut s = tr!("status.selection", cells = group_digits(stats.cells));
-                if stats.truncated {
-                    s.push_str(&tr!("status.stats_skipped"));
-                } else if stats.numeric > 0 {
-                    s.push_str("  ");
-                    s.push_str(&tr!(
-                        "status.stats",
-                        count = stats.numeric,
-                        sum = fmt_num(stats.sum),
-                        avg = fmt_num(stats.sum / stats.numeric as f64),
-                        min = fmt_num(stats.min),
-                        max = fmt_num(stats.max)
-                    ));
-                }
+            if let Some(s) = format_selection_status(&stats) {
                 left.push(s);
             }
             let dialect = doc.dialect();
@@ -784,14 +916,14 @@ impl Workspace {
 
     fn render_zoom(&self, palette: &Palette, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         self.active_editor()?;
-        let hover = palette.hover;
+        let (hover, hover_foreground) = (palette.hover, palette.hover_foreground);
         let percent = (Settings::get(cx).zoom * 100.).round();
         Some(
             div()
                 .id("zoom")
                 .px_1()
                 .rounded_sm()
-                .hover(|d| d.bg(hover))
+                .hover(|d| d.bg(hover).text_color(hover_foreground))
                 .child(format!("{percent}%"))
                 .on_click(cx.listener(|this, _, _, cx| this.set_zoom(1.0, cx))),
         )
@@ -810,7 +942,7 @@ impl Workspace {
                 .gap_2()
                 .text_color(palette.muted_foreground)
                 .child(img(crate::APP_ICON_ASSET).size(px(64.)).mb_1())
-                .child(div().text_xl().text_color(palette.foreground).child("Fast CSV"))
+                .child(div().text_xl().text_color(palette.foreground).child(crate::cli::APP_NAME))
                 .child(tr!("empty.open_hint"))
                 .child(div().text_xs().child(tr!("empty.other_ways"))),
         )
@@ -844,9 +976,9 @@ impl Render for Workspace {
         let title = match self.active_editor() {
             Some(ed) => {
                 let ed = ed.read(cx);
-                format!("{}{} — Fast CSV", if ed.is_dirty() { "● " } else { "" }, ed.title())
+                format!("{}{} — {}", if ed.is_dirty() { "● " } else { "" }, ed.title(), crate::cli::APP_NAME)
             }
-            None => "Fast CSV".to_string(),
+            None => crate::cli::APP_NAME.to_string(),
         };
         window.set_window_title(&title);
         let title_bar = matches!(window.window_decorations(), Decorations::Client { .. })
@@ -874,12 +1006,6 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::close_tab))
             .on_action(cx.listener(|this, _: &NextTab, window, cx| this.cycle_tab(1, window, cx)))
             .on_action(cx.listener(|this, _: &PrevTab, window, cx| this.cycle_tab(-1, window, cx)))
-            .on_action(cx.listener(|this, _: &Quit, window, cx| {
-                let tabs = this.tabs.clone();
-                if Self::confirm_quit(&tabs, window, cx) {
-                    cx.quit();
-                }
-            }))
             .on_action(
                 cx.listener(|this, _: &ZoomIn, _, cx| this.set_zoom(settings::zoom_in(Settings::get(cx).zoom), cx)),
             )
@@ -918,6 +1044,36 @@ impl Render for Workspace {
     }
 }
 
+fn format_selection_status(stats: &SelectionStats) -> Option<String> {
+    if stats.cells <= 1 {
+        return None;
+    }
+    let cells = group_digits(stats.cells);
+    if stats.truncated {
+        return Some(format!("{}{}", tr!("status.selection", cells = cells), tr!("status.stats_skipped")));
+    }
+    let mut s = if stats.numeric > 0 && stats.numeric < stats.cells {
+        if stats.numeric == 1 {
+            tr!("status.selection_numeric_one", cells = cells)
+        } else {
+            tr!("status.selection_numeric", cells = cells, count = group_digits(stats.numeric))
+        }
+    } else {
+        tr!("status.selection", cells = cells)
+    };
+    if stats.numeric > 0 {
+        s.push_str("  ");
+        s.push_str(&tr!(
+            "status.stats",
+            sum = fmt_num(stats.sum),
+            avg = fmt_num(stats.sum / stats.numeric as f64),
+            min = fmt_num(stats.min),
+            max = fmt_num(stats.max)
+        ));
+    }
+    Some(s)
+}
+
 fn group_digits(n: usize) -> String {
     let s = n.to_string();
     let mut out = String::with_capacity(s.len() + s.len() / 3);
@@ -943,7 +1099,7 @@ fn fmt_num(v: f64) -> String {
 mod tests {
     use gpui_kit::{Bounds, Pixels, point, px, size};
 
-    use super::drop_slot;
+    use super::{SelectionStats, drop_slot, format_selection_status};
 
     /// Tabs of the given widths laid side by side from x = 0.
     fn tabs(widths: &[f32]) -> Vec<Bounds<Pixels>> {
@@ -972,5 +1128,86 @@ mod tests {
         // Dragged beyond the last tab: after all of them.
         assert_eq!(drop_slot(&t, 1, px(900.)), Some(4));
         assert_eq!(drop_slot(&t, 9, px(0.)), None);
+    }
+
+    #[test]
+    fn selection_status_omits_numeric_count_unless_mixed() {
+        let prev_locale = rust_i18n::locale().to_string();
+        rust_i18n::set_locale("en");
+
+        assert_eq!(format_selection_status(&SelectionStats::default()), None);
+        assert_eq!(format_selection_status(&SelectionStats { cells: 1, ..Default::default() }), None);
+        assert_eq!(
+            format_selection_status(&SelectionStats { cells: 500, truncated: true, ..Default::default() }).as_deref(),
+            Some("500 cells selected(statistics skipped)")
+        );
+        assert_eq!(
+            format_selection_status(&SelectionStats { cells: 17, ..Default::default() }).as_deref(),
+            Some("17 cells selected")
+        );
+        assert_eq!(
+            format_selection_status(&SelectionStats {
+                cells: 17,
+                numeric: 17,
+                sum: 4537.0,
+                min: 200.0,
+                max: 504.0,
+                truncated: false,
+            })
+            .as_deref(),
+            Some("17 cells selected  Sum 4537  Avg 266.8824  Min 200  Max 504")
+        );
+        assert_eq!(
+            format_selection_status(&SelectionStats {
+                cells: 5,
+                numeric: 1,
+                sum: 42.0,
+                min: 42.0,
+                max: 42.0,
+                truncated: false,
+            })
+            .as_deref(),
+            Some("5 cells selected (1 number)  Sum 42  Avg 42  Min 42  Max 42")
+        );
+        assert_eq!(
+            format_selection_status(&SelectionStats {
+                cells: 2000,
+                numeric: 1500,
+                sum: 3000.0,
+                min: 1.0,
+                max: 5.0,
+                truncated: false,
+            })
+            .as_deref(),
+            Some("2,000 cells selected (1,500 numbers)  Sum 3000  Avg 2  Min 1  Max 5")
+        );
+
+        rust_i18n::set_locale("ja");
+        assert_eq!(
+            format_selection_status(&SelectionStats {
+                cells: 17,
+                numeric: 17,
+                sum: 4537.0,
+                min: 200.0,
+                max: 504.0,
+                truncated: false,
+            })
+            .as_deref(),
+            Some("選択 17 セル  合計 4537  平均 266.8824  最小 200  最大 504")
+        );
+        assert_eq!(
+            format_selection_status(&SelectionStats {
+                cells: 20,
+                numeric: 17,
+                sum: 4537.0,
+                min: 200.0,
+                max: 504.0,
+                truncated: false,
+            })
+            .as_deref(),
+            Some("選択 20 セル（数値 17）  合計 4537  平均 266.8824  最小 200  最大 504")
+        );
+
+        rust_i18n::set_locale(&prev_locale);
     }
 }

@@ -31,6 +31,7 @@ pub struct Palette {
     pub muted_foreground: Hsla,
     pub border: Hsla,
     pub hover: Hsla,
+    pub hover_foreground: Hsla,
     pub grid_line: Hsla,
     pub header_background: Hsla,
     pub header_foreground: Hsla,
@@ -51,7 +52,6 @@ pub struct Palette {
     pub tab_bar: Hsla,
     pub tab: Hsla,
     pub tab_foreground: Hsla,
-    pub tab_active: Hsla,
     pub tab_active_foreground: Hsla,
     pub status_bar: Hsla,
     pub status_bar_border: Hsla,
@@ -76,7 +76,10 @@ impl Palette {
             foreground: t.foreground,
             muted_foreground: t.muted_foreground,
             border: t.border,
-            hover: t.secondary_hover,
+            // Same as gpui-component's ghost `Button` hover, so hand-drawn hover targets (tab close,
+            // name box, zoom) match the toolbar and find-bar buttons.
+            hover: if dark { t.accent.opacity(0.5) } else { t.accent },
+            hover_foreground: t.accent_foreground,
 
             grid_line: t.table_row_border,
             header_background: t.table_head,
@@ -105,7 +108,6 @@ impl Palette {
             tab_bar: t.tab_bar,
             tab: t.tab,
             tab_foreground: t.tab_foreground,
-            tab_active: t.tab_active,
             tab_active_foreground: t.tab_active_foreground,
             status_bar: t.status_bar,
             status_bar_border: t.status_bar_border,
@@ -285,6 +287,25 @@ mod tests {
                 palette.unsaved_cell.h,
                 palette.search_match.h
             );
+        }
+    }
+
+    #[test]
+    fn hover_is_visible_on_every_chrome_surface() {
+        for (mode, label) in [(ThemeMode::Dark, "dark"), (ThemeMode::Light, "light")] {
+            let palette = Palette::from_theme(&overlaid_theme(mode));
+            let surfaces = [
+                ("background", palette.background),
+                ("menu_bar", palette.menu_bar),
+                ("tab_bar", palette.tab_bar),
+                ("status_bar", palette.status_bar),
+                ("dialog", palette.dialog),
+            ];
+            for (name, surface) in surfaces {
+                let (a, b) = (surface.to_rgb(), surface.blend(palette.hover).to_rgb());
+                let diff = (a.r - b.r).abs().max((a.g - b.g).abs()).max((a.b - b.b).abs()) * 255.;
+                assert!(diff >= 10., "{label} hover barely shows on {name}: {diff:.1}/255");
+            }
         }
     }
 

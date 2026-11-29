@@ -26,9 +26,6 @@ menu.file.save_as:
 menu.file.close_tab:
   en: "Close Tab"
   ja: "タブを閉じる"
-menu.file.quit:
-  en: "Quit"
-  ja: "終了"
 menu.edit:
   en: "Edit"
   ja: "編集"
@@ -110,12 +107,12 @@ menu.table.rename_column:
 menu.table.autofit:
   en: "Auto-fit Column Width"
   ja: "列幅を自動調整"
-menu.table.header_row:
-  en: "Use First Row as Header"
-  ja: "1 行目をヘッダとして扱う"
 menu.view:
   en: "View"
   ja: "表示"
+menu.view.header_row:
+  en: "Use First Row as Header"
+  ja: "1 行目をヘッダとして扱う"
 menu.view.zoom_in:
   en: "Zoom In"
   ja: "拡大"
@@ -168,12 +165,18 @@ status.size:
 status.selection:
   en: "%{cells} cells selected"
   ja: "選択 %{cells} セル"
+status.selection_numeric_one:
+  en: "%{cells} cells selected (1 number)"
+  ja: "選択 %{cells} セル（数値 1）"
+status.selection_numeric:
+  en: "%{cells} cells selected (%{count} numbers)"
+  ja: "選択 %{cells} セル（数値 %{count}）"
 status.stats_skipped:
   en: "(statistics skipped)"
   ja: "（集計省略）"
 status.stats:
-  en: "Numbers %{count}  Sum %{sum}  Avg %{avg}  Min %{min}  Max %{max}"
-  ja: "数値 %{count}  合計 %{sum}  平均 %{avg}  最小 %{min}  最大 %{max}"
+  en: "Sum %{sum}  Avg %{avg}  Min %{min}  Max %{max}"
+  ja: "合計 %{sum}  平均 %{avg}  最小 %{min}  最大 %{max}"
 status.header_on:
   en: "Header row"
   ja: "ヘッダあり"

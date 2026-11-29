@@ -1,6 +1,8 @@
 {
   "name": "fastcsv Light",
   "colors": {
+    "accent.background": "#e5e5e5",
+
     "selection.background": "#2f8f6640",
     "drag.border": "#2f8f66",
     "drop_target.background": "#2f8f6626",

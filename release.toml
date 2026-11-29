@@ -7,5 +7,5 @@ shared-version = true
 consolidate-commits = true
 pre-release-commit-message = "Release v{{version}}"
 tag-name = "v{{version}}"
-tag-message = "Fast CSV v{{version}}"
+tag-message = "fastcsv v{{version}}"
 publish = false

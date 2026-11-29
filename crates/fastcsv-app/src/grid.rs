@@ -379,10 +379,15 @@ impl Element for GridElement {
             point(bounds.left() + gutter_w, bounds.top() + header_h),
             point(bounds.right() - sb, bounds.bottom() - sb),
         );
-        self.editor.update(cx, |ed, _| {
-            ed.body_size = size(f32::from(body.size.width).max(1.), f32::from(body.size.height).max(1.));
-            ed.set_scroll(ed.scroll_x, ed.scroll_y);
+        let restored = self.editor.update(cx, |ed, _| {
+            ed.layout_body(size(f32::from(body.size.width).max(1.), f32::from(body.size.height).max(1.)))
         });
+        if restored {
+            // This frame already paints the restored view; what rendered before it (e.g. the cell
+            // preview) catches up on the next one.
+            let editor = self.editor.entity_id();
+            window.on_next_frame(move |_, cx| cx.notify(editor));
+        }
 
         let ed = self.editor.read(cx);
         let doc = ed.document();

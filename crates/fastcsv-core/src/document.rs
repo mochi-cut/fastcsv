@@ -384,11 +384,11 @@ impl Document {
 
     /// Runs mutations as one undo transaction, recording `before` as the post-undo cursor.
     pub fn edit<R>(&mut self, before: CellPos, f: impl FnOnce(&mut Editing<'_>) -> R) -> R {
-        let mut editing = Editing { doc: self, ops: Vec::new(), after: before };
+        let mut editing = Editing { doc: self, ops: Vec::new(), after: before, keeps_output: true };
         let result = f(&mut editing);
-        let Editing { ops, after, .. } = editing;
+        let Editing { ops, after, keeps_output, .. } = editing;
         if !ops.is_empty() {
-            self.undo.push(Transaction { ops, before, after });
+            self.undo.push(Transaction { ops, before, after, keeps_output });
         }
         result
     }
@@ -595,6 +595,8 @@ pub struct Editing<'a> {
     doc: &'a mut Document,
     ops: Vec<Op>,
     after: CellPos,
+    /// Cleared by any op that can change what saving writes.
+    keeps_output: bool,
 }
 
 impl Editing<'_> {
@@ -608,11 +610,17 @@ impl Editing<'_> {
     }
 
     fn push(&mut self, op: Op) {
+        self.keeps_output = false;
+        self.push_keeping_output(op);
+    }
+
+    fn push_keeping_output(&mut self, op: Op) {
         self.doc.apply(op.clone());
         self.ops.push(op);
     }
 
     fn push_cell(&mut self, change: CellChange) {
+        self.keeps_output = false;
         apply_cell_change(Arc::make_mut(&mut self.doc.snap.edits), change.row, change.col, change.new.clone());
         match self.ops.last_mut() {
             Some(Op::SetCells(prev)) => prev.push(change),
@@ -727,12 +735,16 @@ impl Editing<'_> {
         to
     }
 
+    /// Toggles the header row. Saving writes the header row first and then the rows in order, so the
+    /// toggle leaves the saved file unchanged (and the document clean) unless turning the header on
+    /// pulls row zero up from another position, or back after it was deleted.
     pub fn set_header(&mut self, on: bool) {
         if on != self.doc.has_header() {
-            let op = match &*self.doc.snap.order {
-                RowOrder::Identity { .. } => Op::SetHeader { on },
+            let (op, keeps_output) = match &*self.doc.snap.order {
+                RowOrder::Identity { .. } => (Op::SetHeader { on }, true),
                 RowOrder::Explicit(order) => {
-                    let at = if self.doc.snap.index.is_empty() {
+                    let indexed = !self.doc.snap.index.is_empty();
+                    let at = if !indexed {
                         // Loaded original rows follow the existing inserted rows.
                         Some(order.len())
                     } else if on {
@@ -740,10 +752,17 @@ impl Editing<'_> {
                     } else {
                         Some(0)
                     };
-                    Op::SetHeaderAt { on, at }
+                    // With no rows indexed there is no row zero to move, unless it is still loading.
+                    let keeps_output = if indexed {
+                        !on || order.first() == Some(&RowId::Orig(0))
+                    } else {
+                        self.doc.snap.index.is_complete()
+                    };
+                    (Op::SetHeaderAt { on, at }, keeps_output)
                 }
             };
-            self.push(op);
+            self.keeps_output &= keeps_output;
+            self.push_keeping_output(op);
         }
     }
 }
@@ -866,6 +885,53 @@ mod tests {
         assert_eq!(d.col_count(), 4);
         assert_eq!(d.cell(0, 0), "1");
         assert_eq!(d.cell(0, 3), "");
+    }
+
+    #[test]
+    fn header_toggles_are_unsaved_only_when_the_saved_file_would_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("data.csv");
+        let output = |d: &Document| {
+            let mut bytes = Vec::new();
+            crate::writer::write_snapshot(&d.snapshot(), &mut bytes).unwrap();
+            bytes
+        };
+        // `is_dirty` must agree with whether saving now would change the file on disk.
+        let check = |d: &Document, step: &str| {
+            let differs = output(d) != std::fs::read(&path).unwrap();
+            assert_eq!(d.is_dirty(), differs, "{step}");
+        };
+        let toggle = |d: &mut Document| {
+            let on = !d.has_header();
+            d.edit(CellPos::default(), |e| e.set_header(on));
+        };
+        // Each setup leaves the header off and saved, with an explicit row order or none.
+        type Setup = fn(&mut Editing<'_>);
+        let setups: [(&str, Setup); 4] = [
+            ("identity order", |_| {}),
+            ("row inserted below row zero", |e| e.insert_rows(1, 1)),
+            ("row inserted above row zero", |e| e.insert_rows(0, 1)),
+            ("row zero deleted", |e| e.delete_rows(0, 1)),
+        ];
+        for (name, setup) in setups {
+            std::fs::write(&path, "h1,h2\na,1\nb,2\n").unwrap();
+            let mut d = Document::open(&path).unwrap();
+            d.index_all();
+            d.edit(CellPos::default(), setup);
+            d.save(None).unwrap();
+            check(&d, &format!("{name}: saved"));
+
+            toggle(&mut d);
+            check(&d, &format!("{name}: header on"));
+            toggle(&mut d);
+            check(&d, &format!("{name}: header off again"));
+            d.undo();
+            check(&d, &format!("{name}: undo"));
+            d.undo();
+            check(&d, &format!("{name}: undo to the save point"));
+            d.redo();
+            check(&d, &format!("{name}: redo"));
+        }
     }
 
     #[test]

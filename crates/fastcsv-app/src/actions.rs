@@ -16,7 +16,7 @@ pub const REPLACE_QUERY: &str = "ReplaceQuery";
 pub const GOTO_LINE: &str = "GoToLine";
 pub const NAME_BOX: &str = "NameBox";
 
-actions!(workspace, [Open, Save, SaveAs, CloseTab, NextTab, PrevTab, Quit, ClearRecent]);
+actions!(workspace, [Open, Save, SaveAs, CloseTab, NextTab, PrevTab, ClearRecent]);
 
 /// Opens an entry from File > Open Recent; menu-only, so it is not loadable from keymap JSON.
 #[derive(Clone, Debug, PartialEq, Action)]

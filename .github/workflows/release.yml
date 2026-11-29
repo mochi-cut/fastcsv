@@ -137,9 +137,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - arch: x86_64
+          - arch: x64
             runner: windows-latest
-          - arch: aarch64
+          - arch: arm64
             runner: windows-11-arm
     steps:
       - name: Checkout repository
@@ -335,10 +335,39 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.verify.outputs.tag }}
-          name: Fast CSV ${{ needs.verify.outputs.tag }}
+          name: fastcsv ${{ needs.verify.outputs.tag }}
           generate_release_notes: true
           prerelease: ${{ needs.verify.outputs.is_prerelease == 'true' }}
           fail_on_unmatched_files: true
           files: release-assets/*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  publish-winget:
+    name: Publish to WinGet
+    needs: [verify, publish]
+    if: >-
+      needs.verify.outputs.should_publish == 'true' &&
+      needs.verify.outputs.is_prerelease == 'false'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check WINGET_TOKEN secret
+        id: check
+        env:
+          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+        run: |
+          if [[ -z "$WINGET_TOKEN" ]]; then
+            echo "has_token=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::WINGET_TOKEN secret is not configured; skipping WinGet submission."
+          else
+            echo "has_token=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Submit update to microsoft/winget-pkgs
+        if: steps.check.outputs.has_token == 'true'
+        uses: vedantmgoyal9/winget-releaser@v2
+        with:
+          identifier: mochi-cut.fastcsv
+          installers-regex: '-windows-setup\.exe$'
+          release-tag: ${{ needs.verify.outputs.tag }}
+          token: ${{ secrets.WINGET_TOKEN }}

@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use gpui_kit::{App, Global};
 use serde::{Deserialize, Serialize};
 
+use crate::store::{load_json, local_data_file, save_json};
+
 pub const MAX_RECENT: usize = 10;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -16,22 +18,13 @@ pub struct RecentFiles {
 impl Global for RecentFiles {}
 
 impl RecentFiles {
-    /// Machine-local data (not roaming config): `FASTCSV_CONFIG_DIR` when set, else e.g. `%LOCALAPPDATA%\fastcsv`.
     fn file() -> Option<PathBuf> {
-        let dir = match std::env::var_os("FASTCSV_CONFIG_DIR") {
-            Some(dir) => PathBuf::from(dir),
-            None => dirs::data_local_dir()?.join("fastcsv"),
-        };
-        Some(dir.join("recent.json"))
+        local_data_file("recent.json")
     }
 
     /// Missing or unreadable files yield an empty list.
     fn load_from(file: &Path) -> Self {
-        let Some(mut recent) =
-            std::fs::read_to_string(file).ok().and_then(|text| serde_json::from_str::<Self>(&text).ok())
-        else {
-            return Self::default();
-        };
+        let mut recent: Self = load_json(file);
         recent.paths.truncate(MAX_RECENT);
         recent
     }
@@ -41,10 +34,7 @@ impl RecentFiles {
     }
 
     fn save_to(&self, file: &Path) -> std::io::Result<()> {
-        if let Some(dir) = file.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        std::fs::write(file, serde_json::to_string_pretty(self).unwrap_or_default())
+        save_json(file, self)
     }
 
     fn save(&self) {

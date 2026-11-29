@@ -10,6 +10,7 @@ mod i18n;
 mod actions;
 mod cli;
 mod editor;
+mod file_state;
 mod find;
 mod grid;
 mod menu_bar;
@@ -17,8 +18,10 @@ mod menus;
 mod palette;
 mod prompt;
 mod recent;
+mod session;
 mod settings;
 mod single_instance;
+mod store;
 mod workspace;
 
 use std::borrow::Cow;
@@ -87,6 +90,8 @@ fn main() {
         single_instance::Startup::Standalone => None,
     };
     let shutdown_handle = instance_guard.as_ref().map(single_instance::InstanceGuard::shutdown_handle);
+    // Only the primary instance owns the last session; extra windows neither restore nor overwrite it.
+    let owns_session = instance_guard.is_some();
 
     let app = gpui_kit::application().with_assets(AppAssets);
     let url_tx = open_tx.clone();
@@ -118,6 +123,7 @@ fn main() {
         log::info!("language: {} (setting: {:?})", &*rust_i18n::locale(), settings.language);
         cx.set_global(settings);
         cx.set_global(recent::RecentFiles::load());
+        cx.set_global(file_state::FileStates::load());
 
         // Register after gpui-component defaults so our bindings win at equal context depth.
         actions::bind_keys(cx);
@@ -128,7 +134,7 @@ fn main() {
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_min_size: Some(size(px(640.), px(400.))),
-            titlebar: Some(TitlebarOptions { title: Some("Fast CSV".into()), ..Default::default() }),
+            titlebar: Some(TitlebarOptions { title: Some(cli::APP_NAME.into()), ..Default::default() }),
             app_id: Some("fastcsv".into()),
             #[cfg(target_os = "linux")]
             icon: load_linux_window_icon(),
@@ -136,7 +142,8 @@ fn main() {
         };
         gpui_kit::open_window(options, cx, |window, cx| {
             palette::apply_theme(Settings::get(cx).theme, window, cx);
-            cx.new(|cx| Workspace::new(paths, Some(open_rx), window, cx))
+            let session = owns_session.then(session::Session::load);
+            cx.new(|cx| Workspace::new(paths, session, Some(open_rx), window, cx))
         })
         .expect("failed to open window");
         cx.activate(true);

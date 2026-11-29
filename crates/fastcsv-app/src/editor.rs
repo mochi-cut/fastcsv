@@ -1,6 +1,6 @@
 use std::{
     cell::Cell,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ops::Range,
     path::{Path, PathBuf},
     rc::Rc,
@@ -8,7 +8,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use fastcsv_core::{CellPos, CellRange, ColId, Document, SaveError, Selection, tsv};
+use fastcsv_core::{CellPos, CellRange, ColId, Document, RowId, SaveError, Selection, tsv};
 use gpui_kit::{
     assets::IconName,
     component::{
@@ -24,6 +24,7 @@ use gpui_kit::{
 
 use crate::{
     actions::*,
+    file_state::FileView,
     grid::{self, GridElement, Metrics, Scale},
     i18n,
     palette::{self, Palette},
@@ -38,6 +39,7 @@ const BULK_LIMIT: usize = 5_000_000;
 const WATCH_INTERVAL: Duration = Duration::from_millis(1000);
 const AUTOFIT_SAMPLE_ROWS: usize = 2000;
 const AUTOFIT_MAX: f32 = 640.;
+const RESIZE_MAX: f32 = 4000.;
 const NEW_COLUMN_WIDTH: f32 = 100.;
 /// Line height of the cell preview bar, and its height in lines when expanded (min) or scrolling (max).
 const PREVIEW_LINE_HEIGHT: f32 = 20.;
@@ -108,6 +110,23 @@ impl EditInput {
 struct GoToEdit {
     input: Entity<InputState>,
     _subscription: Subscription,
+}
+
+/// The parts of a remembered `FileView` not yet applied; each is applied (or dropped) once.
+#[derive(Default)]
+struct PendingRestore {
+    /// Saved column count and widths, applied once the columns are known.
+    widths: Option<(usize, Vec<(usize, f32)>)>,
+    /// Saved cursor and scroll, applied once the grid is laid out and enough rows are indexed.
+    place: Option<PendingPlace>,
+}
+
+struct PendingPlace {
+    cursor: CellPos,
+    top_row: f64,
+    left_col: f64,
+    /// Selection and scroll when the restore was requested; any change means the user moved first.
+    baseline: (Selection, f32, f64),
 }
 
 /// Display format for the top-left coordinate box; updated to match whatever style the user enters.
@@ -200,9 +219,14 @@ pub struct CsvEditor {
     zoom_wheel: f32,
     /// Unscaled (100% zoom) widths keyed by `ColId` so widths survive structural edits and undo.
     col_widths: HashMap<ColId, f32>,
+    /// Columns whose width the user set (drag or auto-fit); only these are remembered with the file.
+    user_widths: HashSet<ColId>,
     /// Scaled column left-edge prefix sums (`len == col_count + 1`).
     pub(crate) col_x: Rc<[f32]>,
     pub(crate) body_size: Size<f32>,
+    /// Whether the grid has been laid out, so `body_size` is real.
+    laid_out: bool,
+    restore: PendingRestore,
     editing: Option<CellEdit>,
     goto: Option<GoToEdit>,
     coord_format: CoordFormat,
@@ -240,8 +264,11 @@ impl CsvEditor {
             scale: Scale::new(Settings::get(cx).zoom),
             zoom_wheel: 0.,
             col_widths: HashMap::new(),
+            user_widths: HashSet::new(),
             col_x: Rc::from([0.0f32]),
             body_size: size(800., 600.),
+            laid_out: false,
+            restore: PendingRestore::default(),
             editing: None,
             goto: None,
             coord_format: CoordFormat::default(),
@@ -284,6 +311,7 @@ impl CsvEditor {
                     .update(cx, |ed, cx| {
                         ed.doc.append_index(chunk);
                         ed.sync_columns();
+                        ed.apply_restore();
                         ed.version += 1;
                         if done {
                             cx.emit(EditorEvent::Changed);
@@ -438,6 +466,121 @@ impl CsvEditor {
         self.doc.is_dirty()
     }
 
+    /// The view to remember for this file. While a restore is still pending (e.g. a restored tab
+    /// that was never shown), this is that pending view, so its saved position is not lost.
+    pub fn view_state(&self) -> FileView {
+        let (col_count, col_widths) = match &self.restore.widths {
+            Some((count, widths)) => (*count, widths.clone()),
+            None => (self.doc.col_count(), self.user_col_widths()),
+        };
+        let (cursor, top_row, left_col) = match self.pending_place() {
+            Some(p) => (p.cursor, p.top_row, p.left_col),
+            None => (
+                self.selection.active(),
+                self.scroll_y / self.scale.row_h as f64,
+                col_position(&self.col_x, self.scroll_x),
+            ),
+        };
+        FileView {
+            has_header: self.doc.has_header(),
+            cursor_row: cursor.row,
+            cursor_col: cursor.col,
+            top_row,
+            left_col,
+            col_count,
+            col_widths,
+        }
+    }
+
+    /// Restores `view` on a just-opened file whose header mode was already applied when it was opened
+    /// (`Document::open_with_header`). Column widths apply once the columns are known; cursor and
+    /// scroll once the rows are indexed and the grid has been laid out, and are dropped if the user
+    /// moves the cursor or scrolls first.
+    pub fn restore_view(&mut self, view: FileView, cx: &mut Context<Self>) {
+        let finite = |v: f64| if v.is_finite() { v.max(0.) } else { 0. };
+        self.restore = PendingRestore {
+            widths: Some((view.col_count, view.col_widths)),
+            place: Some(PendingPlace {
+                cursor: CellPos::new(view.cursor_row, view.cursor_col),
+                top_row: finite(view.top_row),
+                left_col: finite(view.left_col),
+                baseline: (self.selection, self.scroll_x, self.scroll_y),
+            }),
+        };
+        if self.apply_restore() {
+            cx.notify();
+        }
+    }
+
+    /// User-set widths of the file's own columns, as (original index, unscaled width) by index.
+    fn user_col_widths(&self) -> Vec<(usize, f32)> {
+        let mut widths: Vec<(usize, f32)> = self
+            .user_widths
+            .iter()
+            .filter_map(|id| match id {
+                ColId::Orig(i) => Some((*i as usize, *self.col_widths.get(id)?)),
+                ColId::New(_) => None,
+            })
+            .collect();
+        widths.sort_by_key(|&(i, _)| i);
+        widths
+    }
+
+    /// The pending cursor and scroll, unless the user has moved since the restore was requested.
+    fn pending_place(&self) -> Option<&PendingPlace> {
+        let now = (self.selection, self.scroll_x, self.scroll_y);
+        self.restore.place.as_ref().filter(|p| p.baseline == now)
+    }
+
+    /// Applies the parts of a pending restore that have become possible. Returns whether the view changed.
+    fn apply_restore(&mut self) -> bool {
+        let mut changed = false;
+        if let Some((count, _)) = &self.restore.widths {
+            let cols = self.doc.col_count();
+            // Columns only grow while indexing, so wait until the saved count could have been reached.
+            if cols < *count && self.doc.is_loading() {
+                return false;
+            }
+            let (count, widths) = self.restore.widths.take().unwrap_or_default();
+            if cols == count && !widths.is_empty() {
+                for (col, width) in widths {
+                    let Ok(i) = u32::try_from(col) else { continue };
+                    if col < cols && width.is_finite() {
+                        let id = ColId::Orig(i);
+                        self.col_widths.insert(id, width.clamp(Metrics::RESIZE_MIN, RESIZE_MAX));
+                        self.user_widths.insert(id);
+                    }
+                }
+                self.sync_columns();
+                changed = true;
+            }
+        }
+        if self.restore.place.is_some() && self.pending_place().is_none() {
+            self.restore.place = None;
+        }
+        let Some(place) = &self.restore.place else { return changed };
+        let visible = (self.body_size.height / self.scale.row_h).ceil() as usize;
+        let ready = rows_ready(self.doc.row_count(), self.doc.is_loading(), place.cursor.row, place.top_row, visible);
+        if !self.laid_out || !ready {
+            return changed;
+        }
+        let Some(place) = self.restore.place.take() else { return changed };
+        self.selection.move_to(place.cursor, false, self.doc.bounds());
+        let y = place.top_row * self.scale.row_h as f64;
+        self.set_scroll(col_offset(&self.col_x, place.left_col), y);
+        true
+    }
+
+    /// Called by the grid on every layout, before it reads the scroll to paint. Returns whether a
+    /// pending restore was applied.
+    pub(crate) fn layout_body(&mut self, body_size: Size<f32>) -> bool {
+        self.body_size = body_size;
+        self.laid_out = true;
+        let restored = self.apply_restore();
+        self.set_scroll(self.scroll_x, self.scroll_y);
+        restored
+    }
+
     pub fn document(&self) -> &Document {
         &self.doc
     }
@@ -585,8 +728,10 @@ impl CsvEditor {
         if col >= self.doc.col_count() {
             return;
         }
-        let base = (width / self.scale.zoom).clamp(Metrics::RESIZE_MIN, 4000.);
-        self.col_widths.insert(self.doc.col_id(col), base);
+        let base = (width / self.scale.zoom).clamp(Metrics::RESIZE_MIN, RESIZE_MAX);
+        let id = self.doc.col_id(col);
+        self.col_widths.insert(id, base);
+        self.user_widths.insert(id);
         self.sync_columns();
         self.set_scroll(self.scroll_x, self.scroll_y);
     }
@@ -680,7 +825,9 @@ impl CsvEditor {
                 widest = widest.max(measure(&value, false, window));
             }
             let width = (widest + 2. * Metrics::CELL_PAD + 4.).clamp(Metrics::MIN_COL, AUTOFIT_MAX);
-            self.col_widths.insert(self.doc.col_id(col), width);
+            let id = self.doc.col_id(col);
+            self.col_widths.insert(id, width);
+            self.user_widths.insert(id);
         }
         self.sync_columns();
         self.set_scroll(self.scroll_x, self.scroll_y);
@@ -1446,11 +1593,26 @@ impl CsvEditor {
         }
     }
 
-    fn toggle_header(&mut self, cx: &mut Context<Self>) {
+    fn toggle_header(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_editing(window, cx);
         let on = !self.doc.has_header();
-        let before = self.selection.active();
-        self.doc.edit(before, |e| e.set_header(on));
+        let before = self.selection;
+        let before_rows = self.doc.row_count();
+        let track = |p: CellPos| (p.row < before_rows).then(|| self.doc.row_id(p.row));
+        let ids = (track(before.active), track(before.anchor), track(before.head));
+        let after = self.doc.edit(before.active, |e| {
+            e.set_header(on);
+            let shifted = shift_selection_after_header_toggle(before, ids, on, e.doc());
+            e.set_cursor(shifted.active);
+            shifted
+        });
+        let delta_rows = after.active.row as isize - before.active.row as isize;
+        self.selection = after;
+        if self.scroll_y > 0. && delta_rows != 0 {
+            self.scroll_y = (self.scroll_y + delta_rows as f64 * self.scale.row_h as f64).max(0.);
+        }
         self.changed(cx);
+        self.reveal(self.selection.active());
         self.set_message(if on { tr!("msg.header_on") } else { tr!("msg.header_off") }, cx);
     }
 
@@ -1473,8 +1635,9 @@ impl CsvEditor {
         let converted = self.doc.dialect().delimiter != delimiter;
         let reloaded = converted || (had_history && !self.doc.can_undo() && !self.doc.can_redo());
         if reloaded {
-            let new_ids = (0..self.doc.col_count()).map(|c| self.doc.col_id(c));
-            self.col_widths = rekey_widths(&self.col_widths, &col_ids, new_ids);
+            let new_ids: Vec<ColId> = (0..self.doc.col_count()).map(|c| self.doc.col_id(c)).collect();
+            self.col_widths = rekey_widths(&self.col_widths, &col_ids, new_ids.iter().copied());
+            self.user_widths = rekey_ids(&self.user_widths, &col_ids, new_ids.into_iter());
             self.selection.clamp(self.doc.bounds());
         }
         self.disk_stamp = self.doc.path().and_then(DiskStamp::of);
@@ -1594,7 +1757,7 @@ impl CsvEditor {
                 let cols = this.selected_cols();
                 this.autofit_cols(cols, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &ToggleHeader, _, cx| this.toggle_header(cx)))
+            .on_action(cx.listener(|this, _: &ToggleHeader, window, cx| this.toggle_header(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleCellPreview, window, cx| this.toggle_preview_expanded(window, cx)))
             .on_action(cx.listener(|this, _: &ConfirmNameBox, window, cx| this.confirm_goto(window, cx)))
             .on_action(cx.listener(|this, _: &CancelNameBox, window, cx| this.cancel_goto(true, window, cx)))
@@ -1694,7 +1857,7 @@ impl CsvEditor {
                     .text_color(palette.muted_foreground)
                     .when(has_cell, |d| {
                         d.cursor_pointer()
-                            .hover(|d| d.bg(palette.hover).text_color(palette.foreground))
+                            .hover(|d| d.bg(palette.hover).text_color(palette.hover_foreground))
                             .tooltip(move |window, cx| Tooltip::new(tooltip_text.clone()).build(window, cx))
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -2167,6 +2330,42 @@ fn rekey_widths(
     old_ids.iter().zip(new_ids).filter_map(|(old, new)| Some((new, *widths.get(old)?))).collect()
 }
 
+/// `rekey_widths` for a set of column ids.
+fn rekey_ids(ids: &HashSet<ColId>, old_ids: &[ColId], new_ids: impl Iterator<Item = ColId>) -> HashSet<ColId> {
+    old_ids.iter().zip(new_ids).filter(|(old, _)| ids.contains(old)).map(|(_, new)| new).collect()
+}
+
+/// Column position at offset `x` in the column edges `col_x`: the column's index plus the fraction of
+/// its width left of `x`.
+fn col_position(col_x: &[f32], x: f32) -> f64 {
+    let n = col_x.len().saturating_sub(1);
+    if n == 0 {
+        return 0.;
+    }
+    let col = col_x.partition_point(|&left| left <= x).saturating_sub(1).min(n - 1);
+    let width = (col_x[col + 1] - col_x[col]) as f64;
+    let frac = if width > 0. { ((x - col_x[col]) as f64 / width).clamp(0., 1.) } else { 0. };
+    col as f64 + frac
+}
+
+/// Inverse of `col_position`, clamped to the columns in `col_x`.
+fn col_offset(col_x: &[f32], pos: f64) -> f32 {
+    let n = col_x.len().saturating_sub(1);
+    if n == 0 {
+        return 0.;
+    }
+    let pos = if pos.is_finite() { pos.max(0.) } else { 0. };
+    let col = (pos as usize).min(n - 1);
+    let frac = (pos - col as f64).min(1.) as f32;
+    col_x[col] + frac * (col_x[col + 1] - col_x[col])
+}
+
+/// Whether enough of `rows` are indexed to place the cursor on `cursor_row` and scroll `visible` rows
+/// down from `top_row` without the not-yet-indexed end of the file clamping it.
+fn rows_ready(rows: usize, loading: bool, cursor_row: usize, top_row: f64, visible: usize) -> bool {
+    !loading || rows > cursor_row.max((top_row.ceil() as usize).saturating_add(visible))
+}
+
 fn parse_col_letters(s: &str) -> Option<usize> {
     let mut acc: usize = 0;
     for b in s.bytes() {
@@ -2176,13 +2375,50 @@ fn parse_col_letters(s: &str) -> Option<usize> {
     (acc >= 1).then_some(acc)
 }
 
+fn shift_pos_after_header_toggle(pos: CellPos, id: Option<RowId>, on: bool, doc: &Document) -> CellPos {
+    let rows = doc.row_count();
+    let Some(id) = id else {
+        return CellPos::new(pos.row.min(rows.saturating_sub(1)), pos.col);
+    };
+    let row = if on {
+        if id == RowId::Orig(0) {
+            pos.row.min(rows.saturating_sub(1))
+        } else if pos.row > 0 && pos.row - 1 < rows && doc.row_id(pos.row - 1) == id {
+            pos.row - 1
+        } else {
+            pos.row.min(rows.saturating_sub(1))
+        }
+    } else if pos.row + 1 < rows && doc.row_id(pos.row + 1) == id {
+        pos.row + 1
+    } else {
+        pos.row.min(rows.saturating_sub(1))
+    };
+    CellPos::new(row, pos.col)
+}
+
+fn shift_selection_after_header_toggle(
+    selection: Selection,
+    ids: (Option<RowId>, Option<RowId>, Option<RowId>),
+    on: bool,
+    doc: &Document,
+) -> Selection {
+    Selection {
+        active: shift_pos_after_header_toggle(selection.active, ids.0, on, doc),
+        anchor: shift_pos_after_header_toggle(selection.anchor, ids.1, on, doc),
+        head: shift_pos_after_header_toggle(selection.head, ids.2, on, doc),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
 
-    use fastcsv_core::ColId;
+    use fastcsv_core::{CellPos, ColId, Dialect, Document, Selection};
 
-    use super::{CoordFormat, GoToTarget, parse_goto, rekey_widths};
+    use super::{
+        CoordFormat, GoToTarget, col_offset, col_position, parse_goto, rekey_ids, rekey_widths, rows_ready,
+        shift_selection_after_header_toggle,
+    };
     use crate::grid::column_letter;
 
     fn target(line: usize, col: Option<usize>, format: Option<CoordFormat>) -> Option<GoToTarget> {
@@ -2293,5 +2529,145 @@ mod tests {
         let widths = HashMap::from([(Orig(0), 10.), (Orig(1), 20.), (Orig(2), 30.), (New(0), 50.), (New(1), 70.)]);
         let rekeyed = rekey_widths(&widths, &[Orig(2), New(0), Orig(0)], (0..3).map(Orig));
         assert_eq!(rekeyed, HashMap::from([(Orig(0), 30.), (Orig(1), 50.), (Orig(2), 10.)]));
+    }
+
+    #[test]
+    fn user_set_columns_follow_their_columns_after_a_reload() {
+        use ColId::{New, Orig};
+        let ids = HashSet::from([Orig(0), New(0), New(1)]);
+        let rekeyed = rekey_ids(&ids, &[Orig(2), New(0), Orig(0)], (0..3).map(Orig));
+        assert_eq!(rekeyed, HashSet::from([Orig(1), Orig(2)]));
+    }
+
+    #[test]
+    fn column_position_of_scroll_offset() {
+        let col_x = [0., 100., 250., 300.];
+        assert_eq!(col_position(&col_x, 0.), 0.);
+        assert_eq!(col_position(&col_x, 50.), 0.5);
+        assert_eq!(col_position(&col_x, 100.), 1.);
+        assert_eq!(col_position(&col_x, 175.), 1.5);
+        assert_eq!(col_position(&col_x, 260.), 2.2);
+        assert_eq!(col_position(&col_x, 300.), 3.);
+        assert_eq!(col_position(&col_x, 900.), 3.);
+        assert_eq!(col_position(&col_x, -5.), 0.);
+        assert_eq!(col_position(&[0.], 40.), 0.);
+        assert_eq!(col_position(&[], 40.), 0.);
+    }
+
+    #[test]
+    fn scroll_offset_of_column_position() {
+        let col_x = [0., 100., 250., 300.];
+        assert_eq!(col_offset(&col_x, 0.), 0.);
+        assert_eq!(col_offset(&col_x, 0.5), 50.);
+        assert_eq!(col_offset(&col_x, 1.), 100.);
+        assert_eq!(col_offset(&col_x, 1.5), 175.);
+        assert_eq!(col_offset(&col_x, 2.5), 275.);
+        assert_eq!(col_offset(&col_x, 3.), 300.);
+        // Columns that are gone clamp to the right edge; nonsense clamps to the left.
+        assert_eq!(col_offset(&col_x, 7.25), 300.);
+        assert_eq!(col_offset(&col_x, -1.), 0.);
+        assert_eq!(col_offset(&col_x, f64::NAN), 0.);
+        assert_eq!(col_offset(&col_x, f64::INFINITY), 0.);
+        assert_eq!(col_offset(&[0.], 2.5), 0.);
+        assert_eq!(col_offset(&[], 2.5), 0.);
+        for x in [0., 37., 100., 199., 250., 299., 300.] {
+            assert!((col_offset(&col_x, col_position(&col_x, x)) - x).abs() < 1e-3, "x = {x}");
+        }
+    }
+
+    #[test]
+    fn restore_waits_for_enough_rows() {
+        // Done indexing: always ready, even past the end (the cursor and scroll are clamped).
+        assert!(rows_ready(0, false, 50, 1e9, 20));
+        // The cursor row must exist.
+        assert!(!rows_ready(100, true, 100, 0., 20));
+        assert!(rows_ready(101, true, 100, 0., 20));
+        // So must a full viewport below the (rounded up) top row.
+        assert!(!rows_ready(70, true, 0, 50., 20));
+        assert!(rows_ready(71, true, 0, 50., 20));
+        assert!(!rows_ready(71, true, 0, 50.5, 20));
+        assert!(rows_ready(72, true, 0, 50.5, 20));
+        assert!(!rows_ready(usize::MAX - 1, true, 0, 1e30, 20));
+        assert!(rows_ready(1, true, 0, 0., 0));
+        assert!(!rows_ready(0, true, 0, 0., 0));
+    }
+
+    fn toggle_doc_selection(doc: &mut Document, selection: Selection) -> Selection {
+        let on = !doc.has_header();
+        let before_rows = doc.row_count();
+        let track = |p: CellPos| (p.row < before_rows).then(|| doc.row_id(p.row));
+        let ids = (track(selection.active), track(selection.anchor), track(selection.head));
+        doc.edit(selection.active, |e| {
+            e.set_header(on);
+            let shifted = shift_selection_after_header_toggle(selection, ids, on, e.doc());
+            e.set_cursor(shifted.active);
+            shifted
+        })
+    }
+
+    #[test]
+    fn header_toggle_keeps_selection_on_the_same_data_rows() {
+        let dialect = Some(Dialect { has_header: false, ..Default::default() });
+        let mut doc = Document::from_bytes(b"name,age\nalice,10\nbob,20\ncarol,30\n".to_vec(), dialect.clone());
+
+        // OFF -> ON: cursor on row 2 ("bob") moves to row 1 ("bob"), and range shifts up by 1.
+        let before = Selection { active: CellPos::new(2, 0), anchor: CellPos::new(1, 0), head: CellPos::new(3, 1) };
+        let after = toggle_doc_selection(&mut doc, before);
+        assert_eq!(
+            after,
+            Selection { active: CellPos::new(1, 0), anchor: CellPos::new(0, 0), head: CellPos::new(2, 1) }
+        );
+        assert_eq!(doc.cell(after.active.row, after.active.col), "bob");
+
+        // Undo / redo keeps the cursor on "bob".
+        assert_eq!(doc.undo(), Some(before.active));
+        assert_eq!(doc.cell(before.active.row, before.active.col), "bob");
+        assert_eq!(doc.redo(), Some(after.active));
+        assert_eq!(doc.cell(after.active.row, after.active.col), "bob");
+
+        // ON -> OFF: row 1 ("bob") moves back to row 2, row 0 ("alice") to row 1, range shifts down by 1.
+        let back = toggle_doc_selection(&mut doc, after);
+        assert_eq!(back, before);
+        let mut doc_on = Document::from_bytes(
+            b"name,age\nalice,10\nbob,20\n".to_vec(),
+            Some(Dialect { has_header: true, ..Default::default() }),
+        );
+        let at_first = toggle_doc_selection(&mut doc_on, Selection::at(CellPos::new(0, 0)));
+        assert_eq!(at_first, Selection::at(CellPos::new(1, 0)));
+        assert_eq!(doc_on.cell(at_first.active.row, 0), "alice");
+
+        // Cursor on row 0 (promoted to header on OFF -> ON) clamps safely to row 0 ("alice").
+        let mut doc2 = Document::from_bytes(b"name,age\nalice,10\nbob,20\n".to_vec(), dialect);
+        let on_promoted = toggle_doc_selection(&mut doc2, Selection::at(CellPos::new(0, 1)));
+        assert_eq!(on_promoted, Selection::at(CellPos::new(0, 1)));
+        assert_eq!(doc2.cell(0, 1), "10");
+    }
+
+    #[test]
+    fn header_toggle_tracks_moved_row_zero_and_single_row_documents() {
+        let dialect = Some(Dialect { has_header: false, ..Default::default() });
+        let mut doc = Document::from_bytes(b"h\na\nb\nc\n".to_vec(), dialect.clone());
+        // Move Orig(0) ("h") from row 0 down to row 2: order is ["a", "b", "h", "c"].
+        doc.edit(CellPos::default(), |e| {
+            e.move_rows(0, 1, 2);
+        });
+        // Row 0 ("a") is before Orig(0) so it stays at row 0; row 3 ("c") is after Orig(0) so it shifts to row 2.
+        let sel = Selection { active: CellPos::new(3, 0), anchor: CellPos::new(0, 0), head: CellPos::new(3, 0) };
+        let after = toggle_doc_selection(&mut doc, sel);
+        assert_eq!(
+            after,
+            Selection { active: CellPos::new(2, 0), anchor: CellPos::new(0, 0), head: CellPos::new(2, 0) }
+        );
+        assert_eq!(doc.cell(after.anchor.row, 0), "a");
+        assert_eq!(doc.cell(after.active.row, 0), "c");
+
+        // 1-row document: OFF -> ON (1 row -> 0 rows) and ON -> OFF (0 rows -> 1 row) clamp cleanly to row 0.
+        let mut one_row = Document::from_bytes(b"name,age\n".to_vec(), dialect);
+        let empty = toggle_doc_selection(&mut one_row, Selection::at(CellPos::new(0, 1)));
+        assert_eq!(empty, Selection::at(CellPos::new(0, 1)));
+        assert_eq!(one_row.row_count(), 0);
+        let restored = toggle_doc_selection(&mut one_row, empty);
+        assert_eq!(restored, Selection::at(CellPos::new(0, 1)));
+        assert_eq!(one_row.row_count(), 1);
     }
 }

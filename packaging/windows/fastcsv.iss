@@ -1,28 +1,28 @@
 ; Inno Setup 6 installer script for fastcsv
 ; Build from repo root:
-;   iscc /DAppVersion=0.1.0 /DAppArch=x86_64 /DBinaryPath=..\..\target\dist\fastcsv.exe packaging\windows\fastcsv.iss
+;   iscc /DAppVersion=0.1.0 /DAppArch=x64 /DBinaryPath=..\..\target\dist\fastcsv.exe packaging\windows\fastcsv.iss
 
 #ifndef AppVersion
   #define AppVersion "0.1.0"
 #endif
 
 #ifndef AppArch
-  #define AppArch "x86_64"
+  #define AppArch "x64"
 #endif
 
-#if AppArch == "aarch64" || AppArch == "arm64"
+#if AppArch == "arm64" || AppArch == "aarch64"
   #define InnoArch "arm64"
-#elif AppArch == "x86_64"
+#elif AppArch == "x64" || AppArch == "x86_64"
   #define InnoArch "x64compatible"
 #else
-  #error "Unsupported AppArch: expected x86_64 or aarch64"
+  #error "Unsupported AppArch: expected x64 or arm64"
 #endif
 
 #ifndef BinaryPath
   #define BinaryPath "..\..\target\dist\fastcsv.exe"
 #endif
 
-#define AppName "Fast CSV"
+#define AppName "fastcsv"
 #define AppDirName "fastcsv"
 #define AppExeName "fastcsv.exe"
 #define AppPublisher "mochi-cut"
@@ -42,7 +42,7 @@ DefaultDirName={autopf}\{#AppDirName}
 DefaultGroupName={#AppName}
 AllowNoIcons=yes
 PrivilegesRequired=lowest
-PrivilegesRequiredOverridesAllowed=dialog
+PrivilegesRequiredOverridesAllowed=dialog commandline
 ArchitecturesAllowed={#InnoArch}
 ArchitecturesInstallIn64BitMode={#InnoArch}
 SetupIconFile=..\..\assets\icons\fastcsv.ico
@@ -67,20 +67,20 @@ Name: "japanese"; MessagesFile: "compiler:Languages\Japanese.isl"
 english.TaskGroupIntegration=Desktop & CLI integration:
 english.TaskDesktopIcon=Create a &desktop shortcut
 english.TaskAddToPath=Add fastcsv to &PATH (enables `fastcsv` from terminal)
-english.TaskContextMenu=Add "Open with Fast CSV" to Explorer context menu (.csv, .tsv, .tab)
-english.TaskAssociateCsv=Set Fast CSV as the default application for .csv, .tsv, and .tab files
-english.OpenWithFastcsv=Open with Fast CSV
+english.TaskContextMenu=Add "Open with fastcsv" to Explorer context menu (.csv, .tsv, .tab)
+english.TaskAssociateCsv=Set fastcsv as the default application for .csv, .tsv, and .tab files
+english.OpenWithFastcsv=Open with fastcsv
 english.DocTypeName=CSV / TSV Document
-english.LaunchApp=Launch Fast CSV
+english.LaunchApp=Launch fastcsv
 
 japanese.TaskGroupIntegration=デスクトップ・CLI 連携:
 japanese.TaskDesktopIcon=デスクトップにショートカットを作成する(&D)
 japanese.TaskAddToPath=PATH に fastcsv を追加する（ターミナルから `fastcsv` を起動可能）(&P)
-japanese.TaskContextMenu=エクスプローラーの右クリックメニューに「Fast CSV で開く」を追加する (.csv, .tsv, .tab)
+japanese.TaskContextMenu=エクスプローラーの右クリックメニューに「fastcsv で開く」を追加する (.csv, .tsv, .tab)
 japanese.TaskAssociateCsv=.csv / .tsv / .tab ファイルの既定のアプリに設定する
-japanese.OpenWithFastcsv=Fast CSV で開く
+japanese.OpenWithFastcsv=fastcsv で開く
 japanese.DocTypeName=CSV / TSV ドキュメント
-japanese.LaunchApp=Fast CSV を起動する
+japanese.LaunchApp=fastcsv を起動する
 
 [Tasks]
 Name: "addtopath"; Description: "{cm:TaskAddToPath}"; GroupDescription: "{cm:TaskGroupIntegration}"
@@ -94,6 +94,11 @@ Source: "{#BinaryPath}"; DestDir: "{app}"; DestName: "{#AppExeName}"; Flags: ign
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExeName}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Tasks: desktopicon
+
+[InstallDelete]
+; Shortcuts left by v0.1.x, which named the app "Fast CSV".
+Type: files; Name: "{autoprograms}\Fast CSV.lnk"
+Type: files; Name: "{autodesktop}\Fast CSV.lnk"
 
 [Registry]
 ; App Paths registration (enables launching via Win+R -> fastcsv)

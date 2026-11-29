@@ -33,7 +33,6 @@ pub fn app_menus(cx: &App) -> Vec<Menu> {
             MenuItem::action(tr!("menu.file.save_as"), SaveAs),
             MenuItem::separator(),
             MenuItem::action(tr!("menu.file.close_tab"), CloseTab),
-            MenuItem::action(tr!("menu.file.quit"), Quit),
         ]),
         Menu::new(tr!("menu.edit")).items([
             MenuItem::action(tr!("menu.edit.undo"), Undo),
@@ -68,8 +67,6 @@ pub fn app_menus(cx: &App) -> Vec<Menu> {
             MenuItem::action(tr!("menu.table.move_columns_right"), MoveColumnsRight),
             MenuItem::action(tr!("menu.table.rename_column"), RenameColumn),
             MenuItem::action(tr!("menu.table.autofit"), AutoFitColumns),
-            MenuItem::separator(),
-            MenuItem::action(tr!("menu.table.header_row"), ToggleHeader),
         ]),
         Menu::new(tr!("menu.view")).items([
             MenuItem::action(tr!("menu.view.zoom_in"), ZoomIn),
@@ -90,6 +87,8 @@ pub fn app_menus(cx: &App) -> Vec<Menu> {
             MenuItem::separator(),
             MenuItem::action(tr!("menu.view.next_tab"), NextTab),
             MenuItem::action(tr!("menu.view.prev_tab"), PrevTab),
+            MenuItem::separator(),
+            MenuItem::action(tr!("menu.view.header_row"), ToggleHeader),
         ]),
     ]
 }

@@ -68,11 +68,11 @@ BEGIN
     BEGIN
         BLOCK "040904B0"
         BEGIN
-            VALUE "FileDescription", "Fast CSV - Fast native CSV & TSV editor"
+            VALUE "FileDescription", "fastcsv - Fast native CSV & TSV editor"
             VALUE "FileVersion", "{version}"
             VALUE "InternalName", "fastcsv"
             VALUE "OriginalFilename", "fastcsv.exe"
-            VALUE "ProductName", "Fast CSV"
+            VALUE "ProductName", "fastcsv"
             VALUE "ProductVersion", "{version}"
         END
     END
