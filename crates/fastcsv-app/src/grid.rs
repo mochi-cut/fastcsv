@@ -12,6 +12,9 @@ use crate::{
     row_heights::RowHeights,
 };
 
+/// Width of the line marking where a dragged row, column or tab will drop.
+pub const DROP_LINE_WIDTH: Pixels = px(2.);
+
 /// Unscaled (100% zoom) grid metrics in logical pixels.
 pub struct Metrics;
 
@@ -1005,8 +1008,11 @@ fn paint_grid_outline(bounds: Bounds<Pixels>, clip: Bounds<Pixels>, width: Pixel
     }
 }
 
+/// Start of a drop line `width` wide centered on `edge`, or none when the edge is out of view. Like the
+/// cell editor's outset border, a line on the first or last gap overlaps the header or row numbers
+/// beside it rather than being nudged inside.
 fn drag_marker_start(edge: Pixels, low: Pixels, high: Pixels, width: Pixels) -> Option<Pixels> {
-    (low <= edge && edge <= high && width <= high - low).then(|| (edge - width / 2.).clamp(low, high - width))
+    (low <= edge && edge <= high).then(|| edge - width / 2.)
 }
 
 /// Whether dropping `source` at gap `insertion` would move it; gaps inside or at its edges leave it in place.
@@ -1014,9 +1020,13 @@ fn moves(source: Range<usize>, insertion: usize) -> bool {
     !(source.start..=source.end).contains(&insertion)
 }
 
+fn paint_drop_line(bounds: Bounds<Pixels>, palette: &Palette, window: &mut Window) {
+    window.paint_quad(fill(bounds, palette.active_cell));
+}
+
 /// Marks where a row or column drag would drop with a line at the insertion gap.
 fn paint_move_feedback(geo: &Geometry, drag: Option<Drag>, range: CellRange, palette: &Palette, window: &mut Window) {
-    let line = px(3.);
+    let line = DROP_LINE_WIDTH;
     match drag {
         Some(Drag::MoveCols { target: Some(target), .. }) => {
             if !moves(range.start.col..range.end.col + 1, target) {
@@ -1024,10 +1034,7 @@ fn paint_move_feedback(geo: &Geometry, drag: Option<Drag>, range: CellRange, pal
             }
             let area = Bounds::from_corners(point(geo.body.left(), geo.header.top()), geo.body.bottom_right());
             if let Some(x) = drag_marker_start(geo.col_left(target), area.left(), area.right(), line) {
-                window.paint_quad(fill(
-                    Bounds::new(point(x, area.top()), size(line, area.size.height)),
-                    palette.active_cell,
-                ));
+                paint_drop_line(Bounds::new(point(x, area.top()), size(line, area.size.height)), palette, window);
             }
         }
         Some(Drag::MoveRows { target: Some(target), .. }) => {
@@ -1036,10 +1043,7 @@ fn paint_move_feedback(geo: &Geometry, drag: Option<Drag>, range: CellRange, pal
             }
             let area = Bounds::from_corners(point(geo.gutter.left(), geo.body.top()), geo.body.bottom_right());
             if let Some(y) = drag_marker_start(geo.row_top(target), area.top(), area.bottom(), line) {
-                window.paint_quad(fill(
-                    Bounds::new(point(area.left(), y), size(area.size.width, line)),
-                    palette.active_cell,
-                ));
+                paint_drop_line(Bounds::new(point(area.left(), y), size(area.size.width, line)), palette, window);
             }
         }
         _ => {}
@@ -1444,11 +1448,12 @@ mod tests {
     }
 
     #[test]
-    fn drag_marker_keeps_its_full_width_at_viewport_edges() {
-        let start = |edge| drag_marker_start(px(edge), px(20.), px(80.), px(3.));
-        assert_eq!(start(20.), Some(px(20.)));
-        assert_eq!(start(40.), Some(px(38.5)));
-        assert_eq!(start(80.), Some(px(77.)));
+    fn drag_marker_centers_on_its_gap_even_at_viewport_edges() {
+        let start = |edge| drag_marker_start(px(edge), px(20.), px(80.), px(2.));
+        assert_eq!(start(20.), Some(px(19.)));
+        assert_eq!(start(40.), Some(px(39.)));
+        assert_eq!(start(80.), Some(px(79.)));
+        assert_eq!(start(19.), None);
         assert_eq!(start(81.), None);
     }
 

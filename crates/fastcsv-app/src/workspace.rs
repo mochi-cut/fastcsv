@@ -19,6 +19,7 @@ use crate::{
     editor::{CsvEditor, DiskStamp, EditorEvent, SelectionStats},
     file_state::{FileStates, FileView},
     find::FindState,
+    grid::DROP_LINE_WIDTH,
     i18n::{self, Language},
     menu_bar::{DocumentMenuState, MenuBar, menu_item_with_shortcut},
     menus,
@@ -903,18 +904,12 @@ impl Workspace {
         let carried = anchored().position(point(drag.x - drag.grab, tab.top())).snap_to_window().child(face);
         let line = self.tab_drop_slot(&drag).map(|slot| {
             let x = bounds.get(slot).map_or_else(|| bounds[bounds.len() - 1].right(), |b| b.left());
-            let glow = BoxShadow {
-                color: palette.active_cell.opacity(0.7),
-                offset: point(px(0.), px(0.)),
-                blur_radius: px(6.),
-                spread_radius: px(0.),
-                inset: false,
-            };
+            let glow = BoxShadow::new(px(0.), px(0.), palette.active_cell.opacity(0.7)).blur_radius(px(6.));
             // Snapped so the line before the first tab is not half cut off by the window's left edge.
             anchored()
-                .position(point(x - px(1.), tab.top()))
+                .position(point(x - DROP_LINE_WIDTH / 2., tab.top()))
                 .snap_to_window()
-                .child(div().w(px(2.)).h(tab.size.height).bg(palette.active_cell).shadow(vec![glow]))
+                .child(div().w(DROP_LINE_WIDTH).h(tab.size.height).bg(palette.active_cell).shadow(vec![glow]))
         });
         Some(deferred(div().child(carried).children(line)).with_priority(1))
     }
