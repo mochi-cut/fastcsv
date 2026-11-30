@@ -1,6 +1,6 @@
 //! Custom GPUI element rendering only visible cells directly (avoiding per-cell div layout).
 
-use std::rc::Rc;
+use std::{ops::Range, rc::Rc};
 
 use fastcsv_core::{CellPos, CellRange, Snapshot};
 use gpui_kit::*;
@@ -830,33 +830,46 @@ fn drag_marker_start(edge: Pixels, low: Pixels, high: Pixels, width: Pixels) -> 
     (low <= edge && edge <= high && width <= high - low).then(|| (edge - width / 2.).clamp(low, high - width))
 }
 
+fn move_preview_range(source: Range<usize>, insertion: usize) -> Option<Range<usize>> {
+    if (source.start..=source.end).contains(&insertion) {
+        return None;
+    }
+    // The insertion gap is measured before the source is removed. Use the resulting slots
+    // for the preview so its edges stay on grid lines even when columns have different widths.
+    let count = source.len();
+    let start = if insertion < source.start { insertion } else { insertion - count };
+    Some(start..start + count)
+}
+
 fn paint_move_feedback(geo: &Geometry, drag: Option<Drag>, range: CellRange, palette: &Palette, window: &mut Window) {
     let line = px(3.);
     match drag {
-        Some(Drag::MoveCols { offset, pos, target: Some(target), .. }) => {
+        Some(Drag::MoveCols { target: Some(target), .. }) => {
+            let Some(slots) = move_preview_range(range.start.col..range.end.col + 1, target) else { return };
             let area = Bounds::from_corners(point(geo.body.left(), geo.header.top()), geo.body.bottom_right());
-            let width = geo.col_left(range.end.col + 1) - geo.col_left(range.start.col);
-            let ghost = Bounds::new(point(px(pos - offset), area.top()), size(width, area.size.height));
+            let ghost = Bounds::from_corners(
+                point(geo.col_left(slots.start), area.top()),
+                point(geo.col_left(slots.end), area.bottom()),
+            );
             paint_clipped_fill(ghost, area, palette.drag_ghost, window);
             paint_grid_outline(ghost, area, px(1.), palette.selection_border, window);
-            if (target < range.start.col || target > range.end.col + 1)
-                && let Some(x) = drag_marker_start(geo.col_left(target), area.left(), area.right(), line)
-            {
+            if let Some(x) = drag_marker_start(geo.col_left(target), area.left(), area.right(), line) {
                 window.paint_quad(fill(
                     Bounds::new(point(x, area.top()), size(line, area.size.height)),
                     palette.active_cell,
                 ));
             }
         }
-        Some(Drag::MoveRows { offset, pos, target: Some(target), .. }) => {
+        Some(Drag::MoveRows { target: Some(target), .. }) => {
+            let Some(slots) = move_preview_range(range.start.row..range.end.row + 1, target) else { return };
             let area = Bounds::from_corners(point(geo.gutter.left(), geo.body.top()), geo.body.bottom_right());
-            let height = geo.row_top(range.end.row + 1) - geo.row_top(range.start.row);
-            let ghost = Bounds::new(point(area.left(), px(pos - offset)), size(area.size.width, height));
+            let ghost = Bounds::from_corners(
+                point(area.left(), geo.row_top(slots.start)),
+                point(area.right(), geo.row_top(slots.end)),
+            );
             paint_clipped_fill(ghost, area, palette.drag_ghost, window);
             paint_grid_outline(ghost, area, px(1.), palette.selection_border, window);
-            if (target < range.start.row || target > range.end.row + 1)
-                && let Some(y) = drag_marker_start(geo.row_top(target), area.top(), area.bottom(), line)
-            {
+            if let Some(y) = drag_marker_start(geo.row_top(target), area.top(), area.bottom(), line) {
                 window.paint_quad(fill(
                     Bounds::new(point(area.left(), y), size(area.size.width, line)),
                     palette.active_cell,
@@ -939,8 +952,7 @@ impl GridElement {
                                     && range.cols().contains(&c)
                                 {
                                     let x = f32::from(ev.position.x);
-                                    let offset = x - f32::from(geo.col_left(range.start.col));
-                                    ed.drag = Some(Drag::MoveCols { grab: c, start: x, offset, pos: x, target: None });
+                                    ed.drag = Some(Drag::MoveCols { grab: c, start: x, target: None });
                                 } else {
                                     ed.select_cols_to(c, extend, cx);
                                     ed.drag = Some(Drag::Cols);
@@ -963,8 +975,7 @@ impl GridElement {
                                 && range.rows().contains(&r)
                             {
                                 let y = f32::from(ev.position.y);
-                                let offset = y - f32::from(geo.row_top(range.start.row));
-                                ed.drag = Some(Drag::MoveRows { grab: r, start: y, offset, pos: y, target: None });
+                                ed.drag = Some(Drag::MoveRows { grab: r, start: y, target: None });
                             } else {
                                 ed.select_rows_to(r, extend, cx);
                                 ed.drag = Some(Drag::Rows);
@@ -1113,17 +1124,17 @@ impl GridElement {
                         }
                         Drag::Rows => ed.select_rows_to(geo.row_at(p.y), true, cx),
                         Drag::Cols => ed.select_cols_to(geo.col_at(p.x), true, cx),
-                        Drag::MoveRows { grab, start, offset, target, .. } => {
+                        Drag::MoveRows { grab, start, target } => {
                             let y = f32::from(p.y);
                             let moving = target.is_some() || (y - start).abs() > Metrics::MOVE_THRESHOLD;
                             let target = moving.then(|| geo.row_boundary_at(p.y));
-                            ed.drag = Some(Drag::MoveRows { grab, start, offset, pos: y, target });
+                            ed.drag = Some(Drag::MoveRows { grab, start, target });
                         }
-                        Drag::MoveCols { grab, start, offset, target, .. } => {
+                        Drag::MoveCols { grab, start, target } => {
                             let x = f32::from(p.x);
                             let moving = target.is_some() || (x - start).abs() > Metrics::MOVE_THRESHOLD;
                             let target = moving.then(|| geo.col_boundary_at(p.x));
-                            ed.drag = Some(Drag::MoveCols { grab, start, offset, pos: x, target });
+                            ed.drag = Some(Drag::MoveCols { grab, start, target });
                         }
                         Drag::VThumb { grab } => {
                             let y = geo.scroll_y_for_thumb(p.y - px(grab));
@@ -1201,7 +1212,9 @@ mod tests {
     use fastcsv_core::CellPos;
     use gpui_kit::{Bounds, point, px, size};
 
-    use super::{Geometry, Hit, Metrics, Scale, column_letter, display_text, drag_marker_start, is_web_url};
+    use super::{
+        Geometry, Hit, Metrics, Scale, column_letter, display_text, drag_marker_start, is_web_url, move_preview_range,
+    };
 
     #[test]
     fn letters() {
@@ -1234,6 +1247,15 @@ mod tests {
         assert_eq!(start(40.), Some(px(38.5)));
         assert_eq!(start(80.), Some(px(77.)));
         assert_eq!(start(81.), None);
+    }
+
+    #[test]
+    fn drag_preview_uses_destination_grid_slots() {
+        assert_eq!(move_preview_range(2..5, 0), Some(0..3));
+        assert_eq!(move_preview_range(2..5, 7), Some(4..7));
+        for insertion in 2..=5 {
+            assert_eq!(move_preview_range(2..5, insertion), None);
+        }
     }
 
     fn geometry() -> Geometry {

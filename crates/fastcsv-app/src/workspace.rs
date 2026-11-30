@@ -9,10 +9,7 @@ use std::{
 use fastcsv_core::{Dialect, Document};
 use gpui_kit::{
     assets::IconName,
-    component::{
-        Icon, TitleBar,
-        menu::{ContextMenuExt as _, PopupMenuItem},
-    },
+    component::{Icon, TitleBar, menu::ContextMenuExt as _},
     prelude::FluentBuilder as _,
     *,
 };
@@ -23,7 +20,7 @@ use crate::{
     file_state::{FileStates, FileView},
     find::FindState,
     i18n::{self, Language},
-    menu_bar::{DocumentMenuState, MenuBar},
+    menu_bar::{DocumentMenuState, MenuBar, menu_item_with_shortcut},
     menus,
     palette::{self, Palette},
     recent::{self, RecentFiles},
@@ -571,6 +568,9 @@ impl Workspace {
     }
 
     fn close_all_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs.is_empty() {
+            return;
+        }
         self.finish_active_edit(window, cx);
         let tabs = self.tabs.clone();
         if !tabs.iter().any(|tab| tab.read(cx).is_dirty()) {
@@ -578,6 +578,18 @@ impl Workspace {
             return;
         }
         self.confirm_close_tabs(tabs, &tr!("prompt.close_all_tabs"), window, cx);
+    }
+
+    fn copy_active_tab_path(&mut self, _: &CopyFullPath, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tab) = self.active_editor() {
+            Self::copy_tab_path(tab, cx);
+        }
+    }
+
+    fn copy_tab_path(tab: &Entity<CsvEditor>, cx: &mut App) {
+        if let Some(path) = tab.read(cx).path().and_then(|path| std::path::absolute(path).ok()) {
+            cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
+        }
     }
 
     fn confirm_close_tabs(
@@ -800,36 +812,39 @@ impl Workspace {
                     .context_menu({
                         let workspace = workspace.clone();
                         let tab = tab.clone();
-                        move |menu, _, cx| {
-                            let path = tab.read(cx).path().map(|path| std::path::absolute(&path).unwrap_or(path));
+                        move |menu, window, cx| {
                             let close_tab = {
                                 let workspace = workspace.clone();
                                 let tab = tab.clone();
-                                PopupMenuItem::new(tr!("context.tab.close")).on_click(move |_, window, cx| {
-                                    if let Some(workspace) = workspace.upgrade() {
-                                        workspace.update(cx, |this, cx| {
-                                            if let Some(index) = this.tabs.iter().position(|t| t == &tab) {
-                                                this.close_index(index, window, cx);
-                                            }
-                                        });
-                                    }
-                                })
+                                menu_item_with_shortcut(tr!("context.tab.close"), &CloseTab, window).on_click(
+                                    move |_, window, cx| {
+                                        if let Some(workspace) = workspace.upgrade() {
+                                            workspace.update(cx, |this, cx| {
+                                                if let Some(index) = this.tabs.iter().position(|t| t == &tab) {
+                                                    this.close_index(index, window, cx);
+                                                }
+                                            });
+                                        }
+                                    },
+                                )
                             };
                             let close_all = {
                                 let workspace = workspace.clone();
-                                PopupMenuItem::new(tr!("context.tab.close_all")).on_click(move |_, window, cx| {
-                                    if let Some(workspace) = workspace.upgrade() {
-                                        workspace.update(cx, |this, cx| this.close_all_tabs(window, cx));
-                                    }
-                                })
+                                menu_item_with_shortcut(tr!("context.tab.close_all"), &CloseAllTabs, window).on_click(
+                                    move |_, window, cx| {
+                                        if let Some(workspace) = workspace.upgrade() {
+                                            workspace.update(cx, |this, cx| this.close_all_tabs(window, cx));
+                                        }
+                                    },
+                                )
                             };
-                            let copy_path = PopupMenuItem::new(tr!("context.tab.copy_path"))
-                                .disabled(path.is_none())
-                                .on_click(move |_, _, cx| {
-                                    if let Some(path) = &path {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
-                                    }
-                                });
+                            let copy_path =
+                                menu_item_with_shortcut(tr!("context.tab.copy_full_path"), &CopyFullPath, window)
+                                    .disabled(tab.read(cx).path().is_none())
+                                    .on_click({
+                                        let tab = tab.clone();
+                                        move |_, _, cx| Self::copy_tab_path(&tab, cx)
+                                    });
                             menu.item(close_tab).item(close_all).separator().item(copy_path)
                         }
                     })
@@ -1108,6 +1123,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::save))
             .on_action(cx.listener(Self::save_as))
             .on_action(cx.listener(Self::close_tab))
+            .on_action(cx.listener(|this, _: &CloseAllTabs, window, cx| this.close_all_tabs(window, cx)))
+            .on_action(cx.listener(Self::copy_active_tab_path))
             .on_action(cx.listener(Self::exit))
             .on_action(cx.listener(|this, _: &NextTab, window, cx| this.cycle_tab(1, window, cx)))
             .on_action(cx.listener(|this, _: &PrevTab, window, cx| this.cycle_tab(-1, window, cx)))
