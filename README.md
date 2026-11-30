@@ -106,8 +106,8 @@ Not all shortcuts are viewable inside the app yet, so they are listed here.
 | Save | `Ctrl+S` |
 | Save As | `Ctrl+Shift+S` |
 | Close tab | `Ctrl+W` |
-| Close all tabs | `Ctrl+K`, then `Ctrl+W` |
-| Copy full path of active tab | `Ctrl+K`, then `P` |
+| Close all tabs | `Ctrl+Shift+W` |
+| Copy full path of active tab | `Alt+Shift+C` |
 | Exit | `Alt+F4` |
 | Next tab | `Ctrl+Tab` |
 | Previous tab | `Ctrl+Shift+Tab` |
