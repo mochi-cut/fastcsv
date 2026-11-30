@@ -41,7 +41,7 @@ pub struct Palette {
     pub selection: Hsla,
     pub selection_border: Hsla,
     pub active_cell: Hsla,
-    pub unsaved_cell: Hsla,
+    pub link_foreground: Hsla,
     pub search_match: Hsla,
     pub search_current: Hsla,
     pub drag_ghost: Hsla,
@@ -90,8 +90,7 @@ impl Palette {
             selection: t.table_active,
             selection_border: cell_accent.opacity(pick(0.60, 0.80)),
             active_cell: cell_accent,
-            // Blue keeps unsaved edits a distinct hue from the green selection.
-            unsaved_cell: t.blue.opacity(pick(0.14, 0.18)),
+            link_foreground: t.link,
             search_match: t.yellow.opacity(pick(0.30, 0.22)),
             search_current: t.yellow.opacity(pick(0.55, 0.42)),
             drag_ghost: cell_accent.opacity(pick(0.12, 0.18)),
@@ -259,11 +258,7 @@ mod tests {
     }
 
     #[test]
-    fn dark_and_light_palettes_separate_selection_and_unsaved() {
-        let hue_distance = |a: f32, b: f32| {
-            let d = (a - b).abs();
-            d.min(1.0 - d)
-        };
+    fn dark_and_light_palettes_use_green_selection() {
         for (mode, label) in [(ThemeMode::Dark, "dark"), (ThemeMode::Light, "light")] {
             let theme = overlaid_theme(mode);
             let palette = Palette::from_theme(&theme);
@@ -274,18 +269,6 @@ mod tests {
                 (0.35..0.50).contains(&palette.active_cell.h),
                 "expected mint/emerald hue for {label} active_cell, got {}",
                 palette.active_cell.h
-            );
-            assert!(
-                hue_distance(palette.unsaved_cell.h, palette.active_cell.h) > 0.10,
-                "{label} unsaved_cell hue ({}) too close to active_cell hue ({})",
-                palette.unsaved_cell.h,
-                palette.active_cell.h
-            );
-            assert!(
-                hue_distance(palette.unsaved_cell.h, palette.search_match.h) > 0.10,
-                "{label} unsaved_cell hue ({}) too close to search_match hue ({})",
-                palette.unsaved_cell.h,
-                palette.search_match.h
             );
         }
     }

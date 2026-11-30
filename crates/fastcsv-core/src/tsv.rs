@@ -4,12 +4,17 @@ use crate::{
     document::Snapshot,
     index::Scanner,
     parse::{self, FieldSpan},
-    selection::CellRange,
+    selection::{CellPos, CellRange},
 };
 
 const LINE_ENDING: &str = if cfg!(windows) { "\r\n" } else { "\n" };
 
 pub fn to_tsv(doc: &Snapshot, range: CellRange) -> String {
+    to_tsv_with_selection(doc, range, |_| true)
+}
+
+/// Serializes a rectangular selection, leaving unselected cells in it blank.
+pub fn to_tsv_with_selection(doc: &Snapshot, range: CellRange, selected: impl Fn(CellPos) -> bool) -> String {
     let mut out = String::new();
     for r in range.rows() {
         let row = doc.row(r);
@@ -17,7 +22,9 @@ pub fn to_tsv(doc: &Snapshot, range: CellRange) -> String {
             if i > 0 {
                 out.push('\t');
             }
-            parse::quote_field(&row.cell(c), b'\t', b'"', &mut out);
+            if selected(CellPos::new(r, c)) {
+                parse::quote_field(&row.cell(c), b'\t', b'"', &mut out);
+            }
         }
         out.push_str(LINE_ENDING);
     }

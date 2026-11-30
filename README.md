@@ -100,10 +100,13 @@ Not all shortcuts are viewable inside the app yet, so they are listed here.
 
 | Action | Shortcut |
 | --- | --- |
+| New file | `Ctrl+N` |
+| New window | `Ctrl+Shift+N` |
 | Open file | `Ctrl+O` |
 | Save | `Ctrl+S` |
 | Save As | `Ctrl+Shift+S` |
 | Close tab | `Ctrl+W` |
+| Exit | `Alt+F4` |
 | Next tab | `Ctrl+Tab` |
 | Previous tab | `Ctrl+Shift+Tab` |
 
@@ -115,6 +118,8 @@ Not all shortcuts are viewable inside the app yet, so they are listed here.
 | Move down / up | `Enter` / `Shift+Enter` |
 | Move right / left | `Tab` / `Shift+Tab` |
 | Extend selection | `Shift+Arrow` |
+| Select a range with the mouse | `Shift+Click` |
+| Add or remove a cell, row, or column | `Ctrl+Click` |
 | Jump to data edge | `Ctrl+Arrow` |
 | Select to data edge | `Ctrl+Shift+Arrow` |
 | Move to row start | `Home` |

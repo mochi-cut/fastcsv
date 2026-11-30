@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use fastcsv_core::{CellPos, Matcher, SearchQuery, Selection};
+use fastcsv_core::{CellPos, Matcher, SearchQuery};
 use gpui_kit::{
     assets::IconName,
     component::{
@@ -387,7 +387,7 @@ impl Workspace {
     fn go_to_match(&mut self, editor: &Entity<CsvEditor>, index: usize, cx: &mut Context<Self>) {
         let Some(&pos) = self.find.matches.get(index) else { return };
         editor.update(cx, |ed, cx| {
-            ed.selection = Selection::at(pos);
+            ed.select_only(pos);
             ed.reveal(pos);
             cx.notify();
         });

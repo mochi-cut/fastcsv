@@ -24,9 +24,11 @@ use gpui_kit::{
 
 use crate::{
     actions::*,
+    disjoint_selection,
     file_state::FileView,
     grid::{self, GridElement, Metrics, Scale},
     i18n,
+    menus::{delete_columns_label, delete_rows_label},
     palette::{self, Palette},
     settings::{self, Settings},
 };
@@ -212,6 +214,7 @@ pub struct CsvEditor {
     pub(crate) doc: Document,
     focus_handle: FocusHandle,
     pub(crate) selection: Selection,
+    extra_ranges: Vec<CellRange>,
     pub(crate) scroll_x: f32,
     /// Stored as `f64` because `f32` loses precision at 10M rows * 24px.
     pub(crate) scroll_y: f64,
@@ -259,6 +262,7 @@ impl CsvEditor {
             doc,
             focus_handle: cx.focus_handle(),
             selection: Selection::default(),
+            extra_ranges: Vec::new(),
             scroll_x: 0.,
             scroll_y: 0.,
             scale: Scale::new(Settings::get(cx).zoom),
@@ -434,6 +438,7 @@ impl CsvEditor {
         self.disk_stamp = stamp;
         self.conflict = None;
         self._load_task = None;
+        self.clear_extra_ranges();
         self.sync_columns();
         self.selection.clamp(self.doc.bounds());
         self.set_scroll(self.scroll_x, self.scroll_y);
@@ -612,7 +617,7 @@ impl CsvEditor {
             return stats.clone();
         }
         let mut stats = SelectionStats {
-            cells: range.cell_count(),
+            cells: self.selected_cell_count(),
             min: f64::INFINITY,
             max: f64::NEG_INFINITY,
             ..Default::default()
@@ -622,14 +627,16 @@ impl CsvEditor {
         } else if stats.cells > STATS_LIMIT {
             stats.truncated = true;
         } else {
-            for r in range.rows() {
-                let row = self.doc.row(r);
-                for c in range.cols() {
-                    if let Some(v) = parse_number(&row.cell(c)) {
-                        stats.numeric += 1;
-                        stats.sum += v;
-                        stats.min = stats.min.min(v);
-                        stats.max = stats.max.max(v);
+            for range in self.selection_ranges() {
+                for r in range.rows() {
+                    let row = self.doc.row(r);
+                    for c in range.cols() {
+                        if let Some(v) = parse_number(&row.cell(c)) {
+                            stats.numeric += 1;
+                            stats.sum += v;
+                            stats.min = stats.min.min(v);
+                            stats.max = stats.max.max(v);
+                        }
                     }
                 }
             }
@@ -852,11 +859,13 @@ impl CsvEditor {
     }
 
     fn move_by(&mut self, dr: isize, dc: isize, extend: bool, cx: &mut Context<Self>) {
+        self.clear_extra_ranges();
         self.selection.move_by(dr, dc, extend, self.doc.bounds());
         self.after_move(dr, dc, extend, cx);
     }
 
     fn move_to_edge(&mut self, dr: isize, dc: isize, extend: bool, cx: &mut Context<Self>) {
+        self.clear_extra_ranges();
         self.selection.move_to_edge(dr, dc, extend, self.doc.bounds());
         self.after_move(dr, dc, extend, cx);
     }
@@ -864,12 +873,14 @@ impl CsvEditor {
     pub(crate) fn select_cell(&mut self, pos: CellPos, extend: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.goto = None;
         self.commit_edit(None, window, cx);
+        self.clear_extra_ranges();
         self.selection.move_to(pos, extend, self.doc.bounds());
         self.reveal(self.selection.head);
         cx.notify();
     }
 
     pub(crate) fn select_rows_to(&mut self, row: usize, extend: bool, cx: &mut Context<Self>) {
+        self.clear_extra_ranges();
         let b = self.doc.bounds();
         let row = row.min(b.rows.saturating_sub(1));
         if !extend {
@@ -881,6 +892,7 @@ impl CsvEditor {
     }
 
     pub(crate) fn select_cols_to(&mut self, col: usize, extend: bool, cx: &mut Context<Self>) {
+        self.clear_extra_ranges();
         let b = self.doc.bounds();
         let col = col.min(b.cols.saturating_sub(1));
         if !extend {
@@ -889,6 +901,43 @@ impl CsvEditor {
         self.selection.anchor.row = 0;
         self.selection.head = CellPos::new(b.rows.saturating_sub(1), col);
         cx.notify();
+    }
+
+    pub(crate) fn selection_ranges(&self) -> impl Iterator<Item = CellRange> + '_ {
+        std::iter::once(self.selection.range()).chain(self.extra_ranges.iter().copied())
+    }
+
+    pub(crate) fn clear_extra_ranges(&mut self) {
+        if !self.extra_ranges.is_empty() {
+            self.extra_ranges.clear();
+            self.stats_cache = None;
+        }
+    }
+
+    pub(crate) fn select_only(&mut self, pos: CellPos) {
+        self.clear_extra_ranges();
+        self.selection = Selection::at(pos);
+    }
+
+    pub(crate) fn select_all_cells(&mut self) {
+        self.clear_extra_ranges();
+        self.selection.select_all(self.doc.bounds());
+    }
+
+    pub(crate) fn toggle_selection(&mut self, pos: CellPos, target: ContextTarget, cx: &mut Context<Self>) {
+        let mut clicked = Selection::at(pos);
+        match target {
+            ContextTarget::Rows => clicked.select_rows(self.doc.bounds()),
+            ContextTarget::Cols => clicked.select_cols(self.doc.bounds()),
+            ContextTarget::Cells => {}
+        }
+        disjoint_selection::toggle(&mut self.selection, &mut self.extra_ranges, clicked);
+        self.stats_cache = None;
+        cx.notify();
+    }
+
+    fn selected_cell_count(&self) -> usize {
+        self.selection_ranges().map(|range| range.cell_count()).fold(0, usize::saturating_add)
     }
 
     pub(crate) fn focus(&self, window: &mut Window, cx: &mut App) {
@@ -966,7 +1015,8 @@ impl CsvEditor {
     }
 
     pub(crate) fn whole_columns_selected(&self) -> bool {
-        self.full_cols_selected() && self.selection.range().col_count() < self.doc.col_count()
+        self.selection_ranges().all(|range| range.row_count() == self.doc.row_count())
+            && self.selection.range().col_count() < self.doc.col_count()
     }
 
     pub(crate) fn whole_rows_selected(&self) -> bool {
@@ -981,6 +1031,33 @@ impl CsvEditor {
     fn selected_cols(&self) -> Range<usize> {
         let r = self.selection.range();
         r.start.col..r.end.col + 1
+    }
+
+    fn axis_ranges(&self, project: impl Fn(CellRange) -> Range<usize>) -> Vec<Range<usize>> {
+        let mut ranges: Vec<_> = self.selection_ranges().map(project).collect();
+        ranges.sort_unstable_by_key(|range| range.start);
+        let mut merged: Vec<Range<usize>> = Vec::new();
+        for range in ranges {
+            if let Some(previous) = merged.last_mut()
+                && range.start <= previous.end
+            {
+                previous.end = previous.end.max(range.end);
+            } else {
+                merged.push(range);
+            }
+        }
+        merged
+    }
+
+    pub(crate) fn multiple_axes_selected(&self) -> (bool, bool) {
+        let start = self.selection.range().start;
+        let rows = self.selection_ranges().any(|range| range.start.row != start.row || range.end.row != start.row);
+        let cols = self.selection_ranges().any(|range| range.start.col != start.col || range.end.col != start.col);
+        (rows, cols)
+    }
+
+    pub(crate) fn has_multiple_ranges(&self) -> bool {
+        !self.extra_ranges.is_empty()
     }
 
     /// The target being edited on the grid itself; a preview-bar edit leaves the cell's text showing.
@@ -1206,7 +1283,7 @@ impl CsvEditor {
         }
         self.goto = None;
         self.message = None;
-        self.selection = Selection::at(CellPos::new(row, col));
+        self.select_only(CellPos::new(row, col));
         self.reveal(self.selection.active());
         cx.notify();
         true
@@ -1313,6 +1390,7 @@ impl CsvEditor {
             }
         }
         if let Some((dr, dc)) = then {
+            self.clear_extra_ranges();
             self.selection.move_by(dr, dc, false, self.doc.bounds());
             self.reveal(self.selection.active());
         }
@@ -1350,25 +1428,31 @@ impl CsvEditor {
     }
 
     fn clear_cells(&mut self, cx: &mut Context<Self>) {
-        let range = self.selection.range();
         if self.doc.row_count() == 0 || self.doc.col_count() == 0 {
             return;
         }
-        if range.cell_count() > BULK_LIMIT {
+        if self.selected_cell_count() > BULK_LIMIT {
             self.set_message(tr!("msg.clear_too_large", limit = BULK_LIMIT), cx);
             return;
         }
         let before = self.selection.active();
+        let ranges = self.selection_ranges().collect::<Vec<_>>();
         self.doc.edit(before, |e| {
-            let cells: Vec<_> =
-                range.rows().flat_map(|r| range.cols().map(move |c| (CellPos::new(r, c), String::new()))).collect();
-            e.set_cells(cells);
+            e.set_cells(ranges.iter().flat_map(|range| {
+                range.rows().flat_map(|r| range.cols().map(move |c| (CellPos::new(r, c), String::new())))
+            }));
         });
         self.changed(cx);
     }
 
     fn copy(&mut self, cx: &mut Context<Self>) -> bool {
-        let range = self.selection.range();
+        let range = self
+            .selection_ranges()
+            .reduce(|a, b| CellRange {
+                start: CellPos::new(a.start.row.min(b.start.row), a.start.col.min(b.start.col)),
+                end: CellPos::new(a.end.row.max(b.end.row), a.end.col.max(b.end.col)),
+            })
+            .expect("selection has a primary range");
         if self.doc.row_count() == 0 || self.doc.col_count() == 0 {
             return false;
         }
@@ -1376,7 +1460,12 @@ impl CsvEditor {
             self.set_message(tr!("msg.copy_too_large", limit = BULK_LIMIT), cx);
             return false;
         }
-        cx.write_to_clipboard(ClipboardItem::new_string(tsv::to_tsv(&self.doc, range)));
+        let text = if self.has_multiple_ranges() {
+            tsv::to_tsv_with_selection(&self.doc, range, |pos| self.selection_ranges().any(|r| r.contains(pos)))
+        } else {
+            tsv::to_tsv(&self.doc, range)
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
         self.set_message(tr!("msg.copied", rows = range.row_count(), cols = range.col_count()), cx);
         true
     }
@@ -1392,16 +1481,22 @@ impl CsvEditor {
         let single_value = data.len() == 1 && data[0].len() == 1;
         let before = self.selection.active();
         let col_count = self.doc.col_count();
-        if single_value && !range.is_single() {
-            if range.cell_count() > BULK_LIMIT {
+        if single_value && (!range.is_single() || self.has_multiple_ranges()) {
+            if self.selected_cell_count() > BULK_LIMIT {
                 self.set_message(tr!("msg.paste_too_large", limit = BULK_LIMIT), cx);
                 return;
             }
             let value = &data[0][0];
+            let ranges = self.selection_ranges().collect::<Vec<_>>();
             self.doc.edit(before, |e| {
-                e.set_cells(range.rows().flat_map(|r| range.cols().map(move |c| (CellPos::new(r, c), value.clone()))));
+                e.set_cells(ranges.iter().flat_map(|range| {
+                    range.rows().flat_map(|r| range.cols().map(move |c| (CellPos::new(r, c), value.clone())))
+                }));
             });
             self.changed(cx);
+            return;
+        }
+        if !self.require_contiguous_selection(cx) {
             return;
         }
         let width = data.iter().map(Vec::len).max().unwrap_or(0).min(col_count.saturating_sub(start.col));
@@ -1419,14 +1514,14 @@ impl CsvEditor {
             }));
             e.set_cursor(start);
         });
-        self.selection = Selection::at(start);
+        self.select_only(start);
         self.selection.head = CellPos::new(start.row + data.len() - 1, start.col + width.max(1) - 1);
         self.changed(cx);
     }
 
     fn undo(&mut self, cx: &mut Context<Self>) {
         if let Some(pos) = self.doc.undo() {
-            self.selection = Selection::at(pos);
+            self.select_only(pos);
             self.changed(cx);
             self.reveal(self.selection.active());
         }
@@ -1434,7 +1529,7 @@ impl CsvEditor {
 
     fn redo(&mut self, cx: &mut Context<Self>) {
         if let Some(pos) = self.doc.redo() {
-            self.selection = Selection::at(pos);
+            self.select_only(pos);
             self.changed(cx);
             self.reveal(self.selection.active());
         }
@@ -1448,8 +1543,16 @@ impl CsvEditor {
         true
     }
 
+    fn require_contiguous_selection(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.has_multiple_ranges() {
+            self.set_message(tr!("msg.contiguous_selection_required"), cx);
+            return false;
+        }
+        true
+    }
+
     fn insert_rows(&mut self, below: bool, cx: &mut Context<Self>) {
-        if !self.can_restructure(cx) {
+        if !self.can_restructure(cx) || !self.require_contiguous_selection(cx) {
             return;
         }
         let rows = self.selected_rows();
@@ -1476,18 +1579,21 @@ impl CsvEditor {
         if !self.can_restructure(cx) || self.doc.row_count() == 0 {
             return;
         }
-        let rows = self.selected_rows();
+        let rows = self.axis_ranges(|r| r.start.row..r.end.row + 1);
+        let first = rows[0].start;
         let before = self.selection.active();
         self.doc.edit(before, |e| {
-            e.delete_rows(rows.start, rows.len());
-            e.set_cursor(CellPos::new(rows.start, before.col));
+            for range in rows.into_iter().rev() {
+                e.delete_rows(range.start, range.len());
+            }
+            e.set_cursor(CellPos::new(first, before.col));
         });
-        self.selection = Selection::at(CellPos::new(rows.start, before.col));
+        self.select_only(CellPos::new(first, before.col));
         self.changed(cx);
     }
 
     fn insert_cols(&mut self, right: bool, cx: &mut Context<Self>) {
-        if !self.can_restructure(cx) {
+        if !self.can_restructure(cx) || !self.require_contiguous_selection(cx) {
             return;
         }
         let cols = self.selected_cols();
@@ -1519,18 +1625,21 @@ impl CsvEditor {
         if !self.can_restructure(cx) || self.doc.col_count() == 0 {
             return;
         }
-        let cols = self.selected_cols();
+        let cols = self.axis_ranges(|r| r.start.col..r.end.col + 1);
+        let first = cols[0].start;
         let before = self.selection.active();
         self.doc.edit(before, |e| {
-            e.delete_cols(cols.start, cols.len());
-            e.set_cursor(CellPos::new(before.row, cols.start));
+            for range in cols.into_iter().rev() {
+                e.delete_cols(range.start, range.len());
+            }
+            e.set_cursor(CellPos::new(before.row, first));
         });
-        self.selection = Selection::at(CellPos::new(before.row, cols.start));
+        self.select_only(CellPos::new(before.row, first));
         self.changed(cx);
     }
 
     fn move_rows(&mut self, delta: isize, cx: &mut Context<Self>) {
-        if !self.can_restructure(cx) || self.doc.row_count() == 0 {
+        if !self.can_restructure(cx) || self.doc.row_count() == 0 || !self.require_contiguous_selection(cx) {
             return;
         }
         let rows = self.selected_rows();
@@ -1552,7 +1661,7 @@ impl CsvEditor {
     }
 
     fn move_cols(&mut self, delta: isize, cx: &mut Context<Self>) {
-        if !self.can_restructure(cx) || self.doc.col_count() == 0 {
+        if !self.can_restructure(cx) || self.doc.col_count() == 0 || !self.require_contiguous_selection(cx) {
             return;
         }
         let cols = self.selected_cols();
@@ -1595,6 +1704,7 @@ impl CsvEditor {
 
     fn toggle_header(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.finish_editing(window, cx);
+        self.clear_extra_ranges();
         let on = !self.doc.has_header();
         let before = self.selection;
         let before_rows = self.doc.row_count();
@@ -1635,6 +1745,7 @@ impl CsvEditor {
         let converted = self.doc.dialect().delimiter != delimiter;
         let reloaded = converted || (had_history && !self.doc.can_undo() && !self.doc.can_redo());
         if reloaded {
+            self.clear_extra_ranges();
             let new_ids: Vec<ColId> = (0..self.doc.col_count()).map(|c| self.doc.col_id(c)).collect();
             self.col_widths = rekey_widths(&self.col_widths, &col_ids, new_ids.iter().copied());
             self.user_widths = rekey_ids(&self.user_widths, &col_ids, new_ids.into_iter());
@@ -1703,14 +1814,16 @@ impl CsvEditor {
             .on_action(cx.listener(|this, _: &SelectPageUp, _, cx| this.move_by(-this.page_rows(), 0, true, cx)))
             .on_action(cx.listener(|this, _: &SelectPageDown, _, cx| this.move_by(this.page_rows(), 0, true, cx)))
             .on_action(cx.listener(|this, _: &SelectAll, _, cx| {
-                this.selection.select_all(this.doc.bounds());
+                this.select_all_cells();
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &SelectRows, _, cx| {
+                this.clear_extra_ranges();
                 this.selection.select_rows(this.doc.bounds());
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &SelectColumns, _, cx| {
+                this.clear_extra_ranges();
                 this.selection.select_cols(this.doc.bounds());
                 cx.notify();
             }))
@@ -1754,8 +1867,9 @@ impl CsvEditor {
                 this.start_header_edit(col, window, cx);
             }))
             .on_action(cx.listener(|this, _: &AutoFitColumns, window, cx| {
-                let cols = this.selected_cols();
-                this.autofit_cols(cols, window, cx);
+                for cols in this.axis_ranges(|r| r.start.col..r.end.col + 1) {
+                    this.autofit_cols(cols, window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &ToggleHeader, window, cx| this.toggle_header(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleCellPreview, window, cx| this.toggle_preview_expanded(window, cx)))
@@ -2043,11 +2157,11 @@ impl CsvEditor {
             .child(GridElement::new(cx.entity()))
             .context_menu(move |menu, _, cx| {
                 // `context_target` is set by the grid's right-click handler right before the menu opens.
-                let (target, has_header) = editor
+                let (target, has_header, (multiple_rows, multiple_cols)) = editor
                     .upgrade()
                     .map(|ed| {
                         let ed = ed.read(cx);
-                        (ed.context_target, ed.doc.has_header())
+                        (ed.context_target, ed.doc.has_header(), ed.multiple_axes_selected())
                     })
                     .unwrap_or_default();
                 let menu = menu
@@ -2061,17 +2175,17 @@ impl CsvEditor {
                     ContextTarget::Cols => menu
                         .menu(tr!("menu.table.insert_column_left"), Box::new(InsertColumnLeft))
                         .menu(tr!("menu.table.insert_column_right"), Box::new(InsertColumnRight))
-                        .menu(tr!("menu.table.delete_columns"), Box::new(DeleteColumns))
+                        .menu(delete_columns_label(multiple_cols), Box::new(DeleteColumns))
                         .separator()
                         .menu(tr!("menu.table.move_columns_left"), Box::new(MoveColumnsLeft))
                         .menu(tr!("menu.table.move_columns_right"), Box::new(MoveColumnsRight))
                         .separator()
                         .menu_with_disabled(tr!("menu.table.rename_column"), Box::new(RenameColumn), !has_header)
-                        .menu(tr!("menu.table.autofit"), Box::new(AutoFitColumns)),
+                        .menu(tr!("menu.view.autofit"), Box::new(AutoFitColumns)),
                     ContextTarget::Rows => menu
                         .menu(tr!("menu.table.insert_row_above"), Box::new(InsertRowAbove))
                         .menu(tr!("menu.table.insert_row_below"), Box::new(InsertRowBelow))
-                        .menu(tr!("menu.table.delete_rows"), Box::new(DeleteRows))
+                        .menu(delete_rows_label(multiple_rows), Box::new(DeleteRows))
                         .separator()
                         .menu(tr!("menu.table.move_rows_up"), Box::new(MoveRowsUp))
                         .menu(tr!("menu.table.move_rows_down"), Box::new(MoveRowsDown)),
@@ -2081,8 +2195,8 @@ impl CsvEditor {
                         .menu(tr!("menu.table.insert_column_left"), Box::new(InsertColumnLeft))
                         .menu(tr!("menu.table.insert_column_right"), Box::new(InsertColumnRight))
                         .separator()
-                        .menu(tr!("menu.table.delete_rows"), Box::new(DeleteRows))
-                        .menu(tr!("menu.table.delete_columns"), Box::new(DeleteColumns))
+                        .menu(delete_rows_label(multiple_rows), Box::new(DeleteRows))
+                        .menu(delete_columns_label(multiple_cols), Box::new(DeleteColumns))
                         .separator()
                         .menu(
                             if has_header { tr!("context.header_off") } else { tr!("context.header_on") },

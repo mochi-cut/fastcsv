@@ -9,6 +9,7 @@ mod i18n;
 
 mod actions;
 mod cli;
+mod disjoint_selection;
 mod editor;
 mod file_state;
 mod find;
