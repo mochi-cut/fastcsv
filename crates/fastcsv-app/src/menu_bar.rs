@@ -318,14 +318,9 @@ fn resolve_menu_shortcut(action: &dyn Action, window: &Window) -> Option<SharedS
             window.highest_precedence_binding_for_action_in_context(action, key_ctx)
         })
         .or_else(|| window.highest_precedence_binding_for_action_in_context(action, KeyContext::default()))?;
-    let formatted = binding
-        .keystrokes()
-        .iter()
-        .map(|stroke| {
-            Kbd::format(&Keystroke { modifiers: *stroke.modifiers(), key: stroke.key().into(), key_char: None })
-        })
-        .collect::<Vec<_>>()
-        .join(" ");
+    let stroke = binding.keystrokes().first()?;
+    let formatted =
+        Kbd::format(&Keystroke { modifiers: *stroke.modifiers(), key: stroke.key().into(), key_char: None });
     Some(SharedString::from(formatted))
 }
 

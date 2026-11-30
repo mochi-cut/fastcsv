@@ -108,8 +108,8 @@ fastcsv --version                     # バージョンを表示（-v でも可�
 | 保存 | `Ctrl+S` |
 | 名前を付けて保存 | `Ctrl+Shift+S` |
 | タブを閉じる | `Ctrl+W` |
-| すべてのタブを閉じる | `Ctrl+K` のあとに `Ctrl+W` |
-| 現在のタブのフルパスをコピー | `Ctrl+K` のあとに `P` |
+| すべてのタブを閉じる | `Ctrl+Shift+W` |
+| 現在のタブのフルパスをコピー | `Alt+Shift+C` |
 | 終了 | `Alt+F4` |
 | 次のタブへ切り替え | `Ctrl+Tab` |
 | 前のタブへ切り替え | `Ctrl+Shift+Tab` |
