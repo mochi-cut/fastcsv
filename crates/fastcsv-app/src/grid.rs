@@ -7,7 +7,9 @@ use gpui_kit::*;
 
 use crate::{
     editor::{ContextTarget, CsvEditor, Drag, EditTarget, parse_number},
+    file_state::TextWrap,
     palette::Palette,
+    row_heights::RowHeights,
 };
 
 /// Unscaled (100% zoom) grid metrics in logical pixels.
@@ -23,6 +25,10 @@ impl Metrics {
     pub const RESIZE_MIN: f32 = 24.;
     pub const FONT_SIZE: f32 = 13.;
     pub const MAX_CELL_CHARS: usize = 300;
+    /// Characters of a wrapped cell that are laid out; more than `MAX_WRAP_LINES` lines can show anyway.
+    const MAX_WRAP_CHARS: usize = 4000;
+    /// Lines a wrapped row grows to at most.
+    const MAX_WRAP_LINES: usize = 20;
     const MIN_THUMB: f32 = 24.;
     /// Gap between a scrollbar thumb and every edge of its track.
     const THUMB_INSET: f32 = 2.;
@@ -37,6 +43,8 @@ impl Metrics {
 pub struct Scale {
     pub zoom: f32,
     pub row_h: f32,
+    /// Height each further line of a wrapped cell adds below the first, which keeps the `row_h` band.
+    pub line_h: f32,
     pub header_h: f32,
     pub font_size: f32,
     pub pad: f32,
@@ -47,6 +55,7 @@ impl Scale {
         Self {
             zoom,
             row_h: (Metrics::ROW_HEIGHT * zoom).round(),
+            line_h: (Metrics::FONT_SIZE * 1.4 * zoom).round(),
             header_h: (Metrics::HEADER_HEIGHT * zoom).round(),
             font_size: Metrics::FONT_SIZE * zoom,
             pad: (Metrics::CELL_PAD * zoom).round(),
@@ -85,7 +94,10 @@ struct Geometry {
     col_x: Rc<[f32]>,
     scroll_x: f32,
     scroll_y: f64,
+    /// Height of a row that was not measured taller.
     row_h: f32,
+    /// Rows measured taller than `row_h` (wrapped columns).
+    heights: Rc<RowHeights>,
     rows: usize,
     cols: usize,
     max_scroll_x: f32,
@@ -109,9 +121,18 @@ impl Geometry {
         Self { scroll_x: x, scroll_y: y, ..self.clone() }
     }
 
+    /// Content offset (scrolled) of window y.
+    fn local_y(&self, y: Pixels) -> f64 {
+        f64::from(y - self.body.top()) + self.scroll_y
+    }
+
+    /// Top of `row` in the scrolled content.
+    fn row_y(&self, row: usize) -> f64 {
+        self.heights.y_of(row, self.row_h as f64)
+    }
+
     fn row_at(&self, y: Pixels) -> usize {
-        let local = f64::from(y - self.body.top()) + self.scroll_y;
-        ((local / self.row_h as f64).max(0.) as usize).min(self.rows.saturating_sub(1))
+        self.heights.row_at(self.local_y(y), self.row_h as f64, self.rows)
     }
 
     fn col_at(&self, x: Pixels) -> usize {
@@ -125,9 +146,8 @@ impl Geometry {
     }
 
     fn row_hit(&self, y: Pixels) -> Option<usize> {
-        let local = f64::from(y - self.body.top()) + self.scroll_y;
-        let row = (local / self.row_h as f64).floor();
-        (row >= 0. && (row as usize) < self.rows).then_some(row as usize)
+        let local = self.local_y(y);
+        (local >= 0. && local < self.row_y(self.rows)).then(|| self.heights.row_at(local, self.row_h as f64, self.rows))
     }
 
     fn col_hit(&self, x: Pixels) -> Option<usize> {
@@ -139,9 +159,18 @@ impl Geometry {
         (1..=self.cols).contains(&i).then(|| i - 1)
     }
 
+    /// The row edge nearest window y, as the index of the row below it (`rows` for the bottom edge).
     fn row_boundary_at(&self, y: Pixels) -> usize {
-        let local = f64::from(y - self.body.top()) + self.scroll_y;
-        ((local / self.row_h as f64).round().max(0.) as usize).min(self.rows)
+        let local = self.local_y(y);
+        if local <= 0. {
+            return 0;
+        }
+        if local >= self.row_y(self.rows) {
+            return self.rows;
+        }
+        let row = self.heights.row_at(local, self.row_h as f64, self.rows);
+        let (top, bottom) = (self.row_y(row), self.row_y(row + 1));
+        if local - top < bottom - local { row } else { row + 1 }
     }
 
     fn col_boundary_at(&self, x: Pixels) -> usize {
@@ -188,7 +217,7 @@ impl Geometry {
     }
 
     fn row_top(&self, row: usize) -> Pixels {
-        self.body.top() + px((row as f64 * self.row_h as f64 - self.scroll_y) as f32)
+        self.body.top() + px((self.row_y(row) - self.scroll_y) as f32)
     }
 
     fn col_left(&self, col: usize) -> Pixels {
@@ -198,7 +227,7 @@ impl Geometry {
     fn cell_bounds(&self, pos: CellPos) -> Bounds<Pixels> {
         Bounds::from_corners(
             point(self.col_left(pos.col), self.row_top(pos.row)),
-            point(self.col_left(pos.col + 1), self.row_top(pos.row) + px(self.row_h)),
+            point(self.col_left(pos.col + 1), self.row_top(pos.row + 1)),
         )
     }
 
@@ -210,10 +239,13 @@ impl Geometry {
     }
 
     fn visible_rows(&self) -> std::ops::Range<usize> {
-        let h = self.row_h as f64;
-        let first = (self.scroll_y / h).floor() as usize;
-        let last = ((self.scroll_y + f64::from(self.body.size.height)) / h).ceil() as usize;
-        first.min(self.rows)..last.min(self.rows)
+        let base = self.row_h as f64;
+        let first = self.heights.row_at(self.scroll_y, base, self.rows);
+        let bottom = self.scroll_y + f64::from(self.body.size.height);
+        let last = self.heights.row_at(bottom, base, self.rows);
+        // `last` is drawn when any of it is above the bottom edge.
+        let end = if self.row_y(last) < bottom { last + 1 } else { last };
+        first.min(self.rows)..end.min(self.rows)
     }
 
     fn visible_cols(&self) -> std::ops::Range<usize> {
@@ -242,7 +274,7 @@ impl Geometry {
         }
         let rail = self.v_rail();
         let track = f64::from(rail.size.height);
-        let content = self.rows as f64 * self.row_h as f64;
+        let content = self.row_y(self.rows);
         let view = f64::from(self.body.size.height);
         let len = (track * view / content.max(1.)).max(Metrics::MIN_THUMB as f64).min(track);
         let top = (track - len) * (self.scroll_y / self.max_scroll_y);
@@ -289,6 +321,13 @@ struct TextPaint {
     clip: Bounds<Pixels>,
 }
 
+/// A wrapped cell: one entry per line of its text, each laid out to the column width.
+struct WrapPaint {
+    lines: Vec<WrappedLine>,
+    origin: Point<Pixels>,
+    clip: Bounds<Pixels>,
+}
+
 pub struct GridPrepaint {
     geo: Geometry,
     scale: Scale,
@@ -298,6 +337,7 @@ pub struct GridPrepaint {
     /// Vertical then horizontal scrollbar thumb, when that axis scrolls.
     thumb_hitboxes: [Option<Hitbox>; 2],
     cells: Vec<TextPaint>,
+    wrapped: Vec<WrapPaint>,
     matches: Vec<(Bounds<Pixels>, bool)>,
     v_lines: Vec<Bounds<Pixels>>,
     headers: Vec<TextPaint>,
@@ -335,6 +375,107 @@ pub(crate) fn display_text(value: &str) -> SharedString {
         }
     }
     out.into()
+}
+
+/// Text of a wrapped cell: line breaks stay (a `\r\n` or lone `\r` becomes one), tabs and other
+/// control characters show like in [`display_text`], and very long values are cut.
+fn wrap_text(value: &str) -> SharedString {
+    let needs_fix = value.len() > Metrics::MAX_WRAP_CHARS || value.bytes().any(|b| b < 0x20 && b != b'\n');
+    if !needs_fix {
+        return SharedString::from(value.to_string());
+    }
+    let mut out = String::with_capacity(value.len().min(Metrics::MAX_WRAP_CHARS * 3));
+    let mut chars = value.chars().peekable();
+    let mut count = 0;
+    while let Some(ch) = chars.next() {
+        if count >= Metrics::MAX_WRAP_CHARS {
+            out.push('…');
+            break;
+        }
+        count += 1;
+        match ch {
+            '\r' if chars.peek() == Some(&'\n') => count -= 1,
+            '\r' | '\n' => out.push('\n'),
+            '\t' => out.push('→'),
+            c if c.is_control() => out.push('·'),
+            c => out.push(c),
+        }
+    }
+    out.into()
+}
+
+/// Lays out `text` in lines no wider than `width`, keeping its line breaks.
+fn shape_wrapped(
+    text: SharedString,
+    color: Hsla,
+    width: Pixels,
+    font_size: Pixels,
+    font: &Font,
+    window: &mut Window,
+) -> Vec<WrappedLine> {
+    let run = TextRun {
+        len: text.len(),
+        font: font.clone(),
+        color,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    window
+        .text_system()
+        .shape_text(text, font_size, &[run], Some(width.max(px(1.))), Some(Metrics::MAX_WRAP_LINES))
+        .map(|lines| lines.into_iter().collect())
+        .unwrap_or_default()
+}
+
+/// Lines `lines` take on screen.
+fn wrapped_line_count(lines: &[WrappedLine]) -> usize {
+    lines.iter().map(|line| line.wrap_boundaries().len() + 1).sum()
+}
+
+/// How much taller than `row_h` a row of `lines` lines is, capped at `MAX_WRAP_LINES` lines.
+fn wrapped_row_extra(lines: usize, line_h: f32) -> f64 {
+    (lines.clamp(1, Metrics::MAX_WRAP_LINES) - 1) as f64 * line_h as f64
+}
+
+/// Measures the rows from the first one in view until the view is full, so the frame's geometry uses
+/// their real heights. Only wrapped columns make a row taller; unmeasured rows count as one line.
+fn measure_rows(ed: &mut CsvEditor, font: &Font, window: &mut Window) {
+    let cols = ed.document().col_count();
+    let wrap_cols: Vec<usize> = if ed.has_wrap_columns() {
+        (0..cols).filter(|&c| ed.text_wrap(c) == TextWrap::Wrap).collect()
+    } else {
+        Vec::new()
+    };
+    if wrap_cols.is_empty() {
+        ed.invalidate_row_heights();
+        return;
+    }
+    let scale = ed.scale;
+    let font_size = px(scale.font_size);
+    let widths: Vec<Pixels> = wrap_cols.iter().map(|&c| px(ed.col_width(c) - 2. * scale.pad)).collect();
+    let rows = ed.document().row_count();
+    let bottom = ed.scroll_y + ed.body_size.height as f64;
+    let mut row = ed.row_at_y(ed.scroll_y);
+    let mut y = ed.row_y(row);
+    while row < rows && y < bottom {
+        let mut lines = 1;
+        for (&col, &width) in wrap_cols.iter().zip(&widths) {
+            let value = ed.document().cell(row, col);
+            if value.is_empty() || parse_number(&value).is_some() {
+                continue;
+            }
+            let shaped = shape_wrapped(wrap_text(&value), black(), width, font_size, font, window);
+            lines = lines.max(wrapped_line_count(&shaped));
+        }
+        let extra = wrapped_row_extra(lines, scale.line_h);
+        if ed.row_heights.extra(row) != extra {
+            Rc::make_mut(&mut ed.row_heights).set_extra(row, extra);
+        }
+        y += scale.row_h as f64 + extra;
+        row += 1;
+    }
+    ed.set_scroll(ed.scroll_x, ed.scroll_y);
 }
 
 pub(crate) fn column_letter(mut col: usize) -> String {
@@ -393,8 +534,12 @@ impl Element for GridElement {
             point(bounds.left() + gutter_w, bounds.top() + header_h),
             point(bounds.right() - sb, bounds.bottom() - sb),
         );
+        let font = window.text_style().font();
         let restored = self.editor.update(cx, |ed, _| {
-            ed.layout_body(size(f32::from(body.size.width).max(1.), f32::from(body.size.height).max(1.)))
+            let restored =
+                ed.layout_body(size(f32::from(body.size.width).max(1.), f32::from(body.size.height).max(1.)));
+            measure_rows(ed, &font, window);
+            restored
         });
         if restored {
             // This frame already paints the restored view; what rendered before it (e.g. the cell
@@ -417,6 +562,7 @@ impl Element for GridElement {
             scroll_x: ed.scroll_x,
             scroll_y: ed.scroll_y,
             row_h: scale.row_h,
+            heights: ed.row_heights.clone(),
             rows: doc.row_count(),
             cols: doc.col_count(),
             max_scroll_x,
@@ -424,7 +570,6 @@ impl Element for GridElement {
         };
 
         let palette = Palette::of(cx);
-        let font = window.text_style().font();
         let font_size = px(scale.font_size);
         let shape = |text: SharedString, color: Hsla, bold: bool, window: &mut Window| {
             let mut font = font.clone();
@@ -437,16 +582,19 @@ impl Element for GridElement {
         };
         let pad = px(scale.pad);
         let row_h = px(scale.row_h);
+        let line_h = px(scale.line_h);
 
         let row_range = geo.visible_rows();
         let col_range = geo.visible_cols();
         let ncols = col_range.len();
+        let wraps: Vec<TextWrap> = col_range.clone().map(|c| ed.text_wrap(c)).collect();
         let (editing_cell, editing_header) = match ed.editing_target() {
             Some(EditTarget::Cell(p)) => (Some(p), None),
             Some(EditTarget::Header(c)) => (None, Some(c)),
             None => (None, None),
         };
         let mut cells = Vec::with_capacity(row_range.len() * ncols);
+        let mut wrapped = Vec::new();
         let mut v_lines = Vec::with_capacity(row_range.len() * ncols);
         for r in row_range.clone() {
             let row = doc.row(r);
@@ -461,9 +609,29 @@ impl Element for GridElement {
                 }
                 let numeric = parse_number(&values[i]).is_some();
                 let color = if is_web_url(&values[i]) { palette.link_foreground } else { palette.foreground };
+                if wraps[i] == TextWrap::Wrap && !numeric {
+                    let lines = shape_wrapped(
+                        wrap_text(&values[i]),
+                        color,
+                        cell.size.width - pad * 2.,
+                        font_size,
+                        &font,
+                        window,
+                    );
+                    wrapped.push(WrapPaint {
+                        lines,
+                        // The first line sits where a one-line cell's text does, centered in the `row_h` band.
+                        origin: point(cell.left() + pad, cell.top() + (row_h - line_h) / 2.),
+                        clip: Bounds::from_corners(
+                            point(cell.left() + px(1.), cell.top()),
+                            point(cell.right() - px(1.), cell.bottom()),
+                        ),
+                    });
+                    continue;
+                }
                 let line = shape(display_text(&values[i]), color, false, window);
                 let mut clip_right = cell.right() - px(1.);
-                if !numeric && line.width > cell.size.width - pad * 2. {
+                if wraps[i] == TextWrap::Overflow && !numeric && line.width > cell.size.width - pad * 2. {
                     let mut j = i + 1;
                     while j < ncols
                         && values[j].is_empty()
@@ -490,10 +658,10 @@ impl Element for GridElement {
                     line,
                 });
             }
-            let top = geo.row_top(r);
+            let (top, bottom) = (geo.row_top(r), geo.row_top(r + 1));
             for (i, c) in col_range.clone().enumerate() {
                 if !covered[i] {
-                    v_lines.push(Bounds::new(point(geo.col_left(c + 1) - px(1.), top), size(px(1.), row_h)));
+                    v_lines.push(Bounds::new(point(geo.col_left(c + 1) - px(1.), top), size(px(1.), bottom - top)));
                 }
             }
         }
@@ -596,6 +764,7 @@ impl Element for GridElement {
             resize_hitboxes,
             thumb_hitboxes,
             cells,
+            wrapped,
             matches,
             v_lines,
             headers,
@@ -641,7 +810,7 @@ impl Element for GridElement {
             let cols = geo.visible_cols();
             let right = geo.col_left(cols.end.min(geo.cols)).min(geo.body.right());
             for r in rows {
-                let y = geo.row_top(r) + row_h - px(1.);
+                let y = geo.row_top(r + 1) - px(1.);
                 window.paint_quad(fill(
                     Bounds::new(point(geo.body.left(), y), size(right - geo.body.left(), px(1.))),
                     line_color,
@@ -654,6 +823,16 @@ impl Element for GridElement {
             for t in &state.cells {
                 window.with_content_mask(Some(ContentMask { bounds: t.clip }), |window| {
                     let _ = t.line.paint(t.origin, row_h, TextAlign::Left, None, window, cx);
+                });
+            }
+            let line_h = px(state.scale.line_h);
+            for w in &state.wrapped {
+                window.with_content_mask(Some(ContentMask { bounds: w.clip }), |window| {
+                    let mut origin = w.origin;
+                    for line in &w.lines {
+                        let _ = line.paint(origin, line_h, TextAlign::Left, None, window, cx);
+                        origin.y += line_h * (line.wrap_boundaries().len() + 1) as f32;
+                    }
                 });
             }
 
@@ -704,17 +883,17 @@ impl Element for GridElement {
         window.with_content_mask(Some(ContentMask { bounds: geo.gutter }), |window| {
             // Row dividers mirror the column dividers drawn in the header.
             for r in geo.visible_rows() {
-                let top = geo.row_top(r);
+                let (top, bottom) = (geo.row_top(r), geo.row_top(r + 1));
                 if has_cells {
                     let row_ranges = state.selection_ranges.iter().filter(|range| range.rows().contains(&r));
                     if let Some(color) = header_highlight(row_ranges, |range| range.col_count() == geo.cols, &palette) {
                         window.paint_quad(fill(
-                            Bounds::new(point(geo.gutter.left(), top), size(geo.gutter.size.width, row_h)),
+                            Bounds::new(point(geo.gutter.left(), top), size(geo.gutter.size.width, bottom - top)),
                             color,
                         ));
                     }
                 }
-                let y = top + row_h - px(1.);
+                let y = bottom - px(1.);
                 window.paint_quad(fill(
                     Bounds::new(point(geo.gutter.left(), y), size(geo.gutter.size.width, px(1.))),
                     palette.border,
@@ -1199,7 +1378,46 @@ mod tests {
     use fastcsv_core::CellPos;
     use gpui_kit::{Bounds, point, px, size};
 
-    use super::{Geometry, Hit, Metrics, Scale, column_letter, display_text, drag_marker_start, is_web_url, moves};
+    use super::{
+        Geometry, Hit, Metrics, Scale, column_letter, display_text, drag_marker_start, is_web_url, moves, wrap_text,
+        wrapped_row_extra,
+    };
+    use crate::row_heights::RowHeights;
+
+    #[test]
+    fn wrapped_text_keeps_line_breaks() {
+        assert_eq!(wrap_text("a\r\nb\rc\nd\te").as_ref(), "a\nb\nc\nd→e");
+        assert_eq!(wrap_text("plain").as_ref(), "plain");
+        let long = "x".repeat(Metrics::MAX_WRAP_CHARS + 10);
+        assert_eq!(wrap_text(&long).chars().count(), Metrics::MAX_WRAP_CHARS + 1);
+    }
+
+    #[test]
+    fn wrapped_rows_grow_by_line_up_to_the_cap() {
+        assert_eq!(wrapped_row_extra(0, 18.), 0.);
+        assert_eq!(wrapped_row_extra(1, 18.), 0.);
+        assert_eq!(wrapped_row_extra(3, 18.), 36.);
+        assert_eq!(wrapped_row_extra(500, 18.), (Metrics::MAX_WRAP_LINES - 1) as f64 * 18.);
+    }
+
+    #[test]
+    fn taller_rows_shift_hits_bounds_and_visible_rows() {
+        let mut heights = RowHeights::default();
+        heights.set_extra(1, 36.);
+        let geo = Geometry { heights: Rc::new(heights), ..geometry() };
+        // Rows span 0..24, 24..84 and 84..108 below the body top at 26.
+        assert_eq!(geo.row_top(2), px(26. + 84.));
+        assert_eq!(geo.cell_bounds(CellPos::new(1, 0)).size.height, px(60.));
+        assert!(matches!(geo.hit(point(px(45.), px(26. + 80.))), Some(Hit::Cell(CellPos { row: 1, col: 0 }))));
+        assert!(matches!(geo.hit(point(px(45.), px(26. + 90.))), Some(Hit::Cell(CellPos { row: 2, col: 0 }))));
+        assert!(matches!(geo.hit(point(px(45.), px(26. + 110.))), Some(Hit::Empty)));
+        assert_eq!(geo.row_boundary_at(px(26. + 50.)), 1);
+        assert_eq!(geo.row_boundary_at(px(26. + 60.)), 2);
+        assert_eq!(geo.row_boundary_at(px(26. + 200.)), 3);
+        let scrolled = geo.with_scroll(0., 70.);
+        assert_eq!(scrolled.visible_rows(), 1..3);
+        assert_eq!(scrolled.row_at(px(26.)), 1);
+    }
 
     #[test]
     fn letters() {
@@ -1256,6 +1474,7 @@ mod tests {
             scroll_x: 0.,
             scroll_y: 0.,
             row_h: 24.,
+            heights: Rc::default(),
             rows: 3,
             cols: 2,
             max_scroll_x: 0.,

@@ -4,6 +4,8 @@ use std::path::PathBuf;
 
 use gpui_kit::{Action, App, KeyBinding, actions, component::input};
 
+use crate::file_state::TextWrap;
+
 pub const WORKSPACE: &str = "Workspace";
 pub const EDITOR: &str = "CsvEditor";
 pub const GRID: &str = "Grid";
@@ -26,6 +28,13 @@ actions!(
 #[action(namespace = workspace, no_json)]
 pub struct OpenRecent {
     pub path: PathBuf,
+}
+
+/// Sets how the selected columns show text wider than the column; from the column header menu only.
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = csv_editor, no_json)]
+pub struct SetTextWrap {
+    pub wrap: TextWrap,
 }
 
 actions!(
