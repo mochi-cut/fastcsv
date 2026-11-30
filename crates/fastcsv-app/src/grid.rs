@@ -496,34 +496,23 @@ fn measure_rows(ed: &mut CsvEditor, font: &Font, window: &mut Window) {
         let mut lines = 1;
         // Wrapped columns are laid out at the column width; elsewhere only line breaks count, and a row
         // without any skips its cells.
-        let (wrapped, breaking): (Vec<(usize, String)>, Vec<String>) = {
-            let r = ed.document().row(row);
-            let has_breaks = r.may_have_line_break();
-            let mut wrapped = Vec::new();
-            let mut breaking = Vec::new();
-            for (col, &wrap) in wraps.iter().enumerate() {
-                if wrap != TextWrap::Wrap && !has_breaks {
-                    continue;
-                }
-                let value = r.cell(col);
-                if value.is_empty() || parse_number(&value).is_some() {
-                    continue;
-                }
-                if wrap == TextWrap::Wrap {
-                    wrapped.push((col, value.into_owned()));
-                } else if has_line_break(&value) {
-                    breaking.push(value.into_owned());
-                }
+        let r = ed.document().row(row);
+        let has_breaks = r.may_have_line_break();
+        for (col, &wrap) in wraps.iter().enumerate() {
+            if wrap != TextWrap::Wrap && !has_breaks {
+                continue;
             }
-            (wrapped, breaking)
-        };
-        for value in &breaking {
-            lines = lines.max(explicit_line_count(value));
-        }
-        for (col, value) in &wrapped {
-            let width = px(ed.col_width(*col) - 2. * scale.pad);
-            let shaped = shape_lines(wrap_text(value), black(), Some(width), font_size, font, window);
-            lines = lines.max(wrapped_line_count(&shaped));
+            let value = r.cell(col);
+            if value.is_empty() || parse_number(&value).is_some() {
+                continue;
+            }
+            if wrap == TextWrap::Wrap {
+                let width = px(ed.col_width(col) - 2. * scale.pad);
+                let shaped = shape_lines(wrap_text(&value), black(), Some(width), font_size, font, window);
+                lines = lines.max(wrapped_line_count(&shaped));
+            } else if has_line_break(&value) {
+                lines = lines.max(explicit_line_count(&value));
+            }
         }
         let extra = wrapped_row_extra(lines, scale.line_h);
         if ed.row_heights.extra(row) != extra {

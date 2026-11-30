@@ -88,26 +88,17 @@ pub(crate) enum EditTarget {
 
 struct CellEdit {
     target: EditTarget,
-    input: EditInput,
+    surface: EditSurface,
+    input: Entity<TextareaState>,
     /// The preview bar was collapsed when a preview edit opened it, so collapse it again afterward.
     collapse_after: bool,
     _subscription: Subscription,
 }
 
-/// Where an edit happens: on the cell itself, or in the cell preview bar above the grid (like a
-/// spreadsheet formula bar), which also takes multi-line values.
-enum EditInput {
-    Cell(Entity<TextareaState>),
-    Preview(Entity<TextareaState>),
-}
-
-impl EditInput {
-    fn value(&self, cx: &App) -> SharedString {
-        match self {
-            Self::Cell(input) => input.read(cx).value(),
-            Self::Preview(input) => input.read(cx).value(),
-        }
-    }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EditSurface {
+    Grid,
+    Preview,
 }
 
 struct GoToEdit {
@@ -1100,24 +1091,6 @@ impl CsvEditor {
         );
     }
 
-    fn focus_textarea(
-        &self,
-        input: &Entity<TextareaState>,
-        still_wanted: impl Fn(&CsvEditor) -> bool + 'static,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let handle = input.read(cx).focus_handle(cx);
-        let input = input.clone();
-        self.focus_with(
-            handle,
-            move |window, cx| input.update(cx, |s, cx| s.focus(window, cx)),
-            still_wanted,
-            window,
-            cx,
-        );
-    }
-
     fn focus_with(
         &self,
         handle: FocusHandle,
@@ -1196,7 +1169,7 @@ impl CsvEditor {
 
     /// The target being edited on the grid itself; a preview-bar edit leaves the cell's text showing.
     pub(crate) fn editing_target(&self) -> Option<EditTarget> {
-        self.editing.as_ref().filter(|e| matches!(e.input, EditInput::Cell(_))).map(|e| e.target)
+        self.editing.as_ref().filter(|e| e.surface == EditSurface::Grid).map(|e| e.target)
     }
 
     pub(crate) fn is_editing(&self) -> bool {
@@ -1216,7 +1189,7 @@ impl CsvEditor {
         let select_all = initial.is_none();
         let value = initial.unwrap_or_else(|| self.doc.cell(pos.row, pos.col).into_owned());
         self.reveal(pos);
-        self.begin_edit(EditTarget::Cell(pos), value, select_all, window, cx)
+        self.begin_edit(EditTarget::Cell(pos), EditSurface::Grid, value, select_all, window, cx)
     }
 
     /// Returns `true` when `text` contains a line break or is wider than the single-line preview area.
@@ -1249,7 +1222,7 @@ impl CsvEditor {
     fn toggle_preview_expanded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.preview_expanded = !self.preview_expanded;
         let expanded = self.preview_expanded;
-        if let Some(CellEdit { input: EditInput::Preview(input), collapse_after, .. }) = self.editing.as_mut() {
+        if let Some(CellEdit { surface: EditSurface::Preview, input, collapse_after, .. }) = self.editing.as_mut() {
             *collapse_after = false;
             input.update(cx, |state, cx| {
                 state.set_soft_wrap(expanded, window, cx);
@@ -1273,75 +1246,15 @@ impl CsvEditor {
         let pos = self.selection.active();
         let value = self.doc.cell(pos.row, pos.col).into_owned();
         self.reveal(pos);
-        self.begin_preview_edit(pos, value, window, cx);
+        self.begin_edit(EditTarget::Cell(pos), EditSurface::Preview, value, false, window, cx);
     }
 
     /// Alt+Enter in the cell editor breaks the line at the caret (replacing any selection), as in a
     /// spreadsheet cell; header names stay on one line.
     fn break_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(CellEdit { target: EditTarget::Cell(_), input: EditInput::Cell(input), .. }) = &self.editing {
+        if let Some(CellEdit { target: EditTarget::Cell(_), surface: EditSurface::Grid, input, .. }) = &self.editing {
             input.update(cx, |state, cx| state.replace_text_in_range(None, "\n", window, cx));
         }
-    }
-
-    fn begin_preview_edit(&mut self, pos: CellPos, value: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.editing.is_some() {
-            return;
-        }
-        self.goto = None;
-        let auto_expand = !self.preview_expanded && self.should_expand_preview(&value, window, cx);
-        if auto_expand {
-            self.preview_expanded = true;
-        }
-        let expanded = self.preview_expanded;
-        let input = cx.new(|cx| {
-            let mut state = if expanded {
-                TextareaState::new(window, cx).soft_wrap(true).auto_grow(PREVIEW_MIN_LINES, PREVIEW_MAX_LINES)
-            } else {
-                TextareaState::new(window, cx).soft_wrap(false).auto_grow(1, 1)
-            };
-            // Start with the caret after the last character, as F2 does in a spreadsheet.
-            let last_line = value.matches('\n').count() as u32;
-            state.set_value(value, window, cx);
-            state.set_cursor_position(Position::new(last_line, u32::MAX), window, cx);
-            state
-        });
-        let editing_this = {
-            let input = input.clone();
-            move |ed: &CsvEditor| {
-                ed.editing.as_ref().is_some_and(|e| matches!(&e.input, EditInput::Preview(i) if *i == input))
-            }
-        };
-        self.focus_textarea(&input, editing_this, window, cx);
-        let input_for_sub = input.clone();
-        let subscription =
-            cx.subscribe_in(&input, window, move |this, _, event: &InputEvent, window, cx| match event {
-                InputEvent::Blur if window.is_window_active() => this.commit_edit(None, window, cx),
-                InputEvent::Change => {
-                    if !this.preview_expanded {
-                        let current = input_for_sub.read(cx).value();
-                        if this.should_expand_preview(current.as_ref(), window, cx) {
-                            this.preview_expanded = true;
-                            if let Some(edit) = this.editing.as_mut() {
-                                edit.collapse_after = true;
-                            }
-                            input_for_sub.update(cx, |state, cx| {
-                                state.set_soft_wrap(true, window, cx);
-                                state.set_auto_grow(PREVIEW_MIN_LINES, PREVIEW_MAX_LINES, cx);
-                            });
-                        }
-                    }
-                    cx.notify();
-                }
-                _ => {}
-            });
-        self.editing = Some(CellEdit {
-            target: EditTarget::Cell(pos),
-            input: EditInput::Preview(input),
-            collapse_after: auto_expand,
-            _subscription: subscription,
-        });
-        cx.notify();
     }
 
     /// Opens inline Go To editing in the compact top-left coordinate box (Name Box).
@@ -1451,12 +1364,13 @@ impl CsvEditor {
         self.commit_edit(None, window, cx);
         let value = self.doc.header_name(col).into_owned();
         self.reveal(CellPos::new(self.selection.active().row, col));
-        self.begin_edit(EditTarget::Header(col), value, true, window, cx);
+        self.begin_edit(EditTarget::Header(col), EditSurface::Grid, value, true, window, cx);
     }
 
     fn begin_edit(
         &mut self,
         target: EditTarget,
+        surface: EditSurface,
         value: String,
         select_all: bool,
         window: &mut Window,
@@ -1465,18 +1379,23 @@ impl CsvEditor {
         if self.editing.is_some() {
             return None;
         }
-        // Header names stay on one line; cells take as many as they have, wrapping in a wrapped column.
-        // `render_cell_editor` sizes the box to the lines.
-        let wrap = match target {
-            EditTarget::Header(_) if value.contains(['\n', '\r']) => {
-                self.set_message(tr!("msg.multiline_unsupported"), cx);
-                return None;
-            }
-            EditTarget::Header(_) => false,
-            EditTarget::Cell(pos) => self.text_wrap(pos.col) == TextWrap::Wrap,
+        if matches!(target, EditTarget::Header(_)) && value.contains(['\n', '\r']) {
+            self.set_message(tr!("msg.multiline_unsupported"), cx);
+            return None;
+        }
+        let in_preview = surface == EditSurface::Preview;
+        let auto_expand = in_preview && !self.preview_expanded && self.should_expand_preview(&value, window, cx);
+        self.preview_expanded |= auto_expand;
+        let wrap = match surface {
+            EditSurface::Grid => matches!(target, EditTarget::Cell(pos) if self.text_wrap(pos.col) == TextWrap::Wrap),
+            EditSurface::Preview => self.preview_expanded,
         };
         let input = cx.new(|cx| {
             let mut state = TextareaState::new(window, cx).soft_wrap(wrap);
+            if in_preview {
+                let (min, max) = if wrap { (PREVIEW_MIN_LINES, PREVIEW_MAX_LINES) } else { (1, 1) };
+                state = state.auto_grow(min, max);
+            }
             let last_line = value.matches('\n').count() as u32;
             state.set_value(value, window, cx);
             if select_all {
@@ -1486,24 +1405,47 @@ impl CsvEditor {
             }
             state
         });
-        let editing_this = {
-            let input = input.clone();
-            move |ed: &CsvEditor| {
-                ed.editing.as_ref().is_some_and(|e| matches!(&e.input, EditInput::Cell(i) if *i == input))
+        self.focus_with(
+            input.read(cx).focus_handle(cx),
+            {
+                let input = input.clone();
+                move |window, cx| input.update(cx, |s, cx| s.focus(window, cx))
+            },
+            {
+                let input = input.clone();
+                move |ed| ed.editing.as_ref().is_some_and(|edit| edit.input == input)
+            },
+            window,
+            cx,
+        );
+        let subscription = cx.subscribe_in(&input, window, move |this, input, event: &InputEvent, window, cx| {
+            match event {
+                // Commit on in-window blur only; keep editing when switching apps.
+                InputEvent::Blur if window.is_window_active() => this.commit_edit(None, window, cx),
+                InputEvent::Change => {
+                    if in_preview && !this.preview_expanded {
+                        let current = input.read(cx).value();
+                        if this.should_expand_preview(current.as_ref(), window, cx) {
+                            this.preview_expanded = true;
+                            if let Some(edit) = this.editing.as_mut() {
+                                edit.collapse_after = true;
+                            }
+                            input.update(cx, |state, cx| {
+                                state.set_soft_wrap(true, window, cx);
+                                state.set_auto_grow(PREVIEW_MIN_LINES, PREVIEW_MAX_LINES, cx);
+                            });
+                        }
+                    }
+                    cx.notify();
+                }
+                _ => {}
             }
-        };
-        self.focus_textarea(&input, editing_this, window, cx);
-        let subscription = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| match event {
-            // Commit on in-window blur only; keep editing when switching apps.
-            InputEvent::Blur if window.is_window_active() => this.commit_edit(None, window, cx),
-            // Redraw so the input overlay resizes to fit the text.
-            InputEvent::Change => cx.notify(),
-            _ => {}
         });
         self.editing = Some(CellEdit {
             target,
-            input: EditInput::Cell(input.clone()),
-            collapse_after: false,
+            surface,
+            input: input.clone(),
+            collapse_after: auto_expand,
             _subscription: subscription,
         });
         cx.notify();
@@ -1515,7 +1457,7 @@ impl CsvEditor {
         if edit.collapse_after {
             self.preview_expanded = false;
         }
-        let value = edit.input.value(cx).to_string();
+        let value = edit.input.read(cx).value().to_string();
         let before = self.selection.active();
         match edit.target {
             EditTarget::Cell(pos) => {
@@ -2154,7 +2096,7 @@ impl CsvEditor {
             .line_height(line_h)
             .child(measure_width);
         let body = match self.editing.as_ref() {
-            Some(CellEdit { input: EditInput::Preview(input), .. }) => frame
+            Some(CellEdit { surface: EditSurface::Preview, input, .. }) => frame
                 .key_context(CELL_PREVIEW)
                 .px(px(Metrics::CELL_PAD - XSMALL_INPUT_PX))
                 .border_color(palette.active_cell)
@@ -2230,8 +2172,8 @@ impl CsvEditor {
     }
 
     fn render_cell_editor(&self, palette: &Palette, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let edit = self.editing.as_ref()?;
-        let EditInput::Cell(input) = &edit.input else { return None };
+        let edit = self.editing.as_ref().filter(|edit| edit.surface == EditSurface::Grid)?;
+        let input = &edit.input;
         let s = self.scale;
         let gutter = s.gutter_width(&self.doc);
         // The first line sits in the cell's top band (`row_h`, or the header's height) where the grid draws
@@ -2454,14 +2396,7 @@ impl EntityInputHandler for CsvEditor {
             return;
         }
         if let Some(edit) = self.editing.as_ref() {
-            match &edit.input {
-                EditInput::Cell(input) => {
-                    input.update(cx, |state, cx| state.replace_text_in_range(None, text, window, cx))
-                }
-                EditInput::Preview(input) => {
-                    input.update(cx, |state, cx| state.replace_text_in_range(None, text, window, cx))
-                }
-            }
+            edit.input.update(cx, |state, cx| state.replace_text_in_range(None, text, window, cx));
             return;
         }
         if text.chars().all(char::is_control) {
@@ -2485,13 +2420,7 @@ impl EntityInputHandler for CsvEditor {
             return;
         }
         let input = match self.editing.as_ref() {
-            Some(CellEdit { input: EditInput::Cell(input), .. }) => Some(input.clone()),
-            Some(CellEdit { input: EditInput::Preview(input), .. }) => {
-                input.update(cx, |state, cx| {
-                    state.replace_and_mark_text_in_range(None, new_text, new_selected_range, window, cx);
-                });
-                return;
-            }
+            Some(edit) => Some(edit.input.clone()),
             None => self.start_edit(Some(String::new()), window, cx),
         };
         if let Some(input) = input {

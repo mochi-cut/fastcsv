@@ -268,22 +268,22 @@ impl Document {
     }
 
     pub fn open_with_threshold(path: &Path, mmap_threshold: u64) -> Result<Self> {
-        let source = Arc::new(Source::open_with_threshold(path, mmap_threshold)?);
-        let sample = &source.bytes()[..source.len().min(SNIFF_BYTES)];
-        let ext = path.extension().and_then(|e| e.to_str());
-        let dialect = Dialect::sniff(sample, ext);
-        let mut doc = Self::with_source(source, dialect);
-        doc.path = Some(path.to_path_buf());
-        Ok(doc)
+        Self::open_file(path, mmap_threshold, None)
     }
 
     /// Opens a file with an empty index, sniffing dialect settings while applying an explicit `has_header` mode.
     pub fn open_with_header(path: &Path, has_header: bool) -> Result<Self> {
-        let source = Arc::new(Source::open_with_threshold(path, MMAP_THRESHOLD)?);
+        Self::open_file(path, MMAP_THRESHOLD, Some(has_header))
+    }
+
+    fn open_file(path: &Path, mmap_threshold: u64, has_header: Option<bool>) -> Result<Self> {
+        let source = Arc::new(Source::open_with_threshold(path, mmap_threshold)?);
         let sample = &source.bytes()[..source.len().min(SNIFF_BYTES)];
         let ext = path.extension().and_then(|e| e.to_str());
         let mut dialect = Dialect::sniff(sample, ext);
-        dialect.has_header = has_header;
+        if let Some(has_header) = has_header {
+            dialect.has_header = has_header;
+        }
         let mut doc = Self::with_source(source, dialect);
         doc.path = Some(path.to_path_buf());
         Ok(doc)

@@ -437,10 +437,11 @@ fn decode_path(tag: u8, raw: Vec<u8>) -> io::Result<PathBuf> {
         #[cfg(windows)]
         TAG_WINDOWS_UTF16 => {
             use std::{ffi::OsString, os::windows::ffi::OsStringExt as _};
-            if !raw.len().is_multiple_of(2) {
+            let (units, remainder) = raw.as_chunks::<2>();
+            if !remainder.is_empty() {
                 return Err(io::Error::new(io::ErrorKind::InvalidData, "odd UTF-16 byte length"));
             }
-            let wide: Vec<u16> = raw.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+            let wide: Vec<u16> = units.iter().copied().map(u16::from_le_bytes).collect();
             Ok(PathBuf::from(OsString::from_wide(&wide)))
         }
         TAG_UTF8 => {
