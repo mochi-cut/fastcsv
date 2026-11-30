@@ -162,6 +162,20 @@ menu.view.language.system:
   en: "Match System"
   ja: "システムに合わせる"
 
+# Context menu (other items reuse menu.* keys)
+context.text_wrap:
+  en: "Text Wrapping"
+  ja: "テキストの折り返し"
+context.text_wrap.overflow:
+  en: "Overflow"
+  ja: "はみ出す"
+context.text_wrap.wrap:
+  en: "Wrap"
+  ja: "折り返す"
+context.text_wrap.clip:
+  en: "Clip"
+  ja: "切り詰める"
+
 # Status bar
 status.loading:
   en: "Loading %{percent}%"

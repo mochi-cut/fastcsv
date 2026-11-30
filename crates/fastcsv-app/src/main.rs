@@ -19,6 +19,7 @@ mod menus;
 mod palette;
 mod prompt;
 mod recent;
+mod row_heights;
 mod session;
 mod settings;
 mod single_instance;

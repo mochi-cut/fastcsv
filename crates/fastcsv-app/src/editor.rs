@@ -15,7 +15,7 @@ use gpui_kit::{
         Sizable as _,
         button::{Button, ButtonVariants as _},
         input::{Input, InputEvent, InputState, Position, Textarea, TextareaState},
-        menu::ContextMenuExt as _,
+        menu::{ContextMenuExt as _, PopupMenu},
         tooltip::Tooltip,
     },
     prelude::FluentBuilder as _,
@@ -25,11 +25,12 @@ use gpui_kit::{
 use crate::{
     actions::*,
     disjoint_selection,
-    file_state::FileView,
+    file_state::{ColumnKey, ColumnView, FileView, TextWrap},
     grid::{self, GridElement, Metrics, Scale},
     i18n,
     menus::{delete_columns_label, delete_rows_label},
     palette::{self, Palette},
+    row_heights::RowHeights,
     settings::{self, Settings},
 };
 
@@ -117,8 +118,9 @@ struct GoToEdit {
 /// The parts of a remembered `FileView` not yet applied; each is applied (or dropped) once.
 #[derive(Default)]
 struct PendingRestore {
-    /// Saved column count and widths, applied once the columns are known.
-    widths: Option<(usize, Vec<(usize, f32)>)>,
+    /// Saved column settings not yet matched to a column, applied as their columns appear while
+    /// loading; whatever is still unmatched when loading ends is dropped.
+    columns: Option<Vec<ColumnView>>,
     /// Saved cursor and scroll, applied once the grid is laid out and enough rows are indexed.
     place: Option<PendingPlace>,
 }
@@ -220,8 +222,15 @@ pub struct CsvEditor {
     col_widths: HashMap<ColId, f32>,
     /// Columns whose width the user set (drag or auto-fit); only these are remembered with the file.
     user_widths: HashSet<ColId>,
+    /// Text wrapping of columns that do not use the default (`TextWrap::Overflow`), keyed like widths.
+    col_wrap: HashMap<ColId, TextWrap>,
+    /// Column settings restored with the file; saving updates them from the present columns and keeps
+    /// the rest (columns that are gone, or keyed the other way than the current header mode).
+    remembered_columns: Vec<ColumnView>,
     /// Scaled column left-edge prefix sums (`len == col_count + 1`).
     pub(crate) col_x: Rc<[f32]>,
+    /// Measured heights of rows taller than `scale.row_h` (wrapped columns); empty when no row is.
+    pub(crate) row_heights: Rc<RowHeights>,
     pub(crate) body_size: Size<f32>,
     /// Whether the grid has been laid out, so `body_size` is real.
     laid_out: bool,
@@ -265,7 +274,10 @@ impl CsvEditor {
             zoom_wheel: 0.,
             col_widths: HashMap::new(),
             user_widths: HashSet::new(),
+            col_wrap: HashMap::new(),
+            remembered_columns: Vec::new(),
             col_x: Rc::from([0.0f32]),
+            row_heights: Rc::default(),
             body_size: size(800., 600.),
             laid_out: false,
             restore: PendingRestore::default(),
@@ -344,6 +356,10 @@ impl CsvEditor {
             };
             acc += self.scale.width(width);
             x.push(acc);
+        }
+        // Wrapped rows depend on column widths; loading chunks resync without changing any.
+        if *self.col_x != *x {
+            self.invalidate_row_heights();
         }
         self.col_x = x.into();
     }
@@ -431,6 +447,7 @@ impl CsvEditor {
         self.editing = None;
         self.goto = None;
         self.doc = doc;
+        self.invalidate_row_heights();
         self.disk_stamp = stamp;
         self.conflict = None;
         self._load_task = None;
@@ -470,17 +487,12 @@ impl CsvEditor {
     /// The view to remember for this file. While a restore is still pending (e.g. a restored tab
     /// that was never shown), this is that pending view, so its saved position is not lost.
     pub fn view_state(&self) -> FileView {
-        let (col_count, col_widths) = match &self.restore.widths {
-            Some((count, widths)) => (*count, widths.clone()),
-            None => (self.doc.col_count(), self.user_col_widths()),
-        };
+        let columns = self.column_views();
         let (cursor, top_row, left_col) = match self.pending_place() {
             Some(p) => (p.cursor, p.top_row, p.left_col),
-            None => (
-                self.selection.active(),
-                self.scroll_y / self.scale.row_h as f64,
-                col_position(&self.col_x, self.scroll_x),
-            ),
+            None => {
+                (self.selection.active(), self.row_position(self.scroll_y), col_position(&self.col_x, self.scroll_x))
+            }
         };
         FileView {
             has_header: self.doc.has_header(),
@@ -488,8 +500,7 @@ impl CsvEditor {
             cursor_col: cursor.col,
             top_row,
             left_col,
-            col_count,
-            col_widths,
+            columns,
         }
     }
 
@@ -499,8 +510,9 @@ impl CsvEditor {
     /// moves the cursor or scrolls first.
     pub fn restore_view(&mut self, view: FileView, cx: &mut Context<Self>) {
         let finite = |v: f64| if v.is_finite() { v.max(0.) } else { 0. };
+        self.remembered_columns = view.columns.clone();
         self.restore = PendingRestore {
-            widths: Some((view.col_count, view.col_widths)),
+            columns: Some(view.columns),
             place: Some(PendingPlace {
                 cursor: CellPos::new(view.cursor_row, view.cursor_col),
                 top_row: finite(view.top_row),
@@ -513,18 +525,63 @@ impl CsvEditor {
         }
     }
 
-    /// User-set widths of the file's own columns, as (original index, unscaled width) by index.
-    fn user_col_widths(&self) -> Vec<(usize, f32)> {
-        let mut widths: Vec<(usize, f32)> = self
-            .user_widths
-            .iter()
-            .filter_map(|id| match id {
-                ColId::Orig(i) => Some((*i as usize, *self.col_widths.get(id)?)),
-                ColId::New(_) => None,
+    /// The key each column is remembered by: its header name when the file has a header row (none when
+    /// that name is empty), otherwise its position.
+    fn column_keys(&self) -> Vec<Option<ColumnKey>> {
+        let cols = 0..self.doc.col_count();
+        match self.doc.header() {
+            Some(header) => cols
+                .map(|c| {
+                    let name = header.cell(c);
+                    (!name.is_empty()).then(|| ColumnKey::Name(name.into_owned()))
+                })
+                .collect(),
+            None => cols.map(|c| Some(ColumnKey::Index(c))).collect(),
+        }
+    }
+
+    /// The column settings to remember: what was restored, updated with the present columns' settings.
+    /// Settings of columns that are gone, or keyed the other way (by name or by position) than the
+    /// header mode now uses, are kept so they apply again if those columns come back.
+    fn column_views(&self) -> Vec<ColumnView> {
+        let present = self.column_keys().into_iter().enumerate().filter_map(|(col, key)| {
+            let id = self.doc.col_id(col);
+            Some(ColumnView {
+                key: key?,
+                width: self.user_widths.contains(&id).then(|| self.col_widths.get(&id).copied()).flatten(),
+                wrap: self.col_wrap.get(&id).copied().unwrap_or_default(),
             })
-            .collect();
-        widths.sort_by_key(|&(i, _)| i);
-        widths
+        });
+        merge_column_views(&self.remembered_columns, self.restore.columns.as_deref().unwrap_or_default(), present)
+    }
+
+    /// Applies remembered settings to the columns they match. Returns whether any applied, and the
+    /// settings that matched no column.
+    fn apply_column_views(&mut self, views: &[ColumnView]) -> (bool, Vec<ColumnView>) {
+        let keys = self.column_keys();
+        let mut applied = false;
+        let mut unmatched = Vec::new();
+        for view in views {
+            let cols: Vec<usize> = (0..keys.len()).filter(|&c| keys[c].as_ref() == Some(&view.key)).collect();
+            if cols.is_empty() {
+                unmatched.push(view.clone());
+                continue;
+            }
+            for col in cols {
+                let id = self.doc.col_id(col);
+                if let Some(width) = view.width.filter(|w| w.is_finite()) {
+                    self.col_widths.insert(id, width.clamp(Metrics::RESIZE_MIN, RESIZE_MAX));
+                    self.user_widths.insert(id);
+                }
+                if view.wrap == TextWrap::default() {
+                    self.col_wrap.remove(&id);
+                } else {
+                    self.col_wrap.insert(id, view.wrap);
+                }
+            }
+            applied = true;
+        }
+        (applied, unmatched)
     }
 
     /// The pending cursor and scroll, unless the user has moved since the restore was requested.
@@ -536,23 +593,15 @@ impl CsvEditor {
     /// Applies the parts of a pending restore that have become possible. Returns whether the view changed.
     fn apply_restore(&mut self) -> bool {
         let mut changed = false;
-        if let Some((count, _)) = &self.restore.widths {
-            let cols = self.doc.col_count();
-            // Columns only grow while indexing, so wait until the saved count could have been reached.
-            if cols < *count && self.doc.is_loading() {
-                return false;
+        if let Some(pending) = self.restore.columns.take() {
+            // Columns only grow while indexing, so settings for columns not seen yet wait for them.
+            let (applied, unmatched) = self.apply_column_views(&pending);
+            if self.doc.is_loading() && !unmatched.is_empty() {
+                self.restore.columns = Some(unmatched);
             }
-            let (count, widths) = self.restore.widths.take().unwrap_or_default();
-            if cols == count && !widths.is_empty() {
-                for (col, width) in widths {
-                    let Ok(i) = u32::try_from(col) else { continue };
-                    if col < cols && width.is_finite() {
-                        let id = ColId::Orig(i);
-                        self.col_widths.insert(id, width.clamp(Metrics::RESIZE_MIN, RESIZE_MAX));
-                        self.user_widths.insert(id);
-                    }
-                }
+            if applied {
                 self.sync_columns();
+                self.invalidate_row_heights();
                 changed = true;
             }
         }
@@ -567,7 +616,7 @@ impl CsvEditor {
         }
         let Some(place) = self.restore.place.take() else { return changed };
         self.selection.move_to(place.cursor, false, self.doc.bounds());
-        let y = place.top_row * self.scale.row_h as f64;
+        let y = self.row_offset(place.top_row);
         self.set_scroll(col_offset(&self.col_x, place.left_col), y);
         true
     }
@@ -652,7 +701,31 @@ impl CsvEditor {
     }
 
     pub(crate) fn content_height(&self) -> f64 {
-        self.doc.row_count() as f64 * self.scale.row_h as f64
+        self.row_y(self.doc.row_count())
+    }
+
+    /// Top offset of display row `row` in the scrolled content (rows can differ in height).
+    pub(crate) fn row_y(&self, row: usize) -> f64 {
+        self.row_heights.y_of(row, self.scale.row_h as f64)
+    }
+
+    pub(crate) fn row_height(&self, row: usize) -> f64 {
+        self.row_heights.height(row, self.scale.row_h as f64)
+    }
+
+    /// The row at content offset `y`, clamped to the existing rows.
+    pub(crate) fn row_at_y(&self, y: f64) -> usize {
+        self.row_heights.row_at(y, self.scale.row_h as f64, self.doc.row_count())
+    }
+
+    /// Fractional row position of content offset `y` (`12.5` = halfway into row 12).
+    fn row_position(&self, y: f64) -> f64 {
+        self.row_heights.position_of(y, self.scale.row_h as f64, self.doc.row_count())
+    }
+
+    /// Content offset of a fractional row position; the inverse of [`Self::row_position`].
+    fn row_offset(&self, pos: f64) -> f64 {
+        self.row_heights.offset_of(pos, self.scale.row_h as f64)
     }
 
     pub(crate) fn content_width(&self) -> f32 {
@@ -673,7 +746,18 @@ impl CsvEditor {
     }
 
     fn page_rows(&self) -> isize {
-        ((self.body_size.height / self.scale.row_h) as isize - 1).max(1)
+        if self.row_heights.is_empty() {
+            return ((self.body_size.height / self.scale.row_h) as isize - 1).max(1);
+        }
+        // Rows that fit in the view from the first visible one, as with uniform rows.
+        let (start, rows, body) = (self.first_visible_row(), self.doc.row_count(), self.body_size.height as f64);
+        let mut used = 0.;
+        let mut fit = 0;
+        while start + fit < rows && used + self.row_height(start + fit) <= body {
+            used += self.row_height(start + fit);
+            fit += 1;
+        }
+        (fit as isize - 1).max(1)
     }
 
     pub(crate) fn reveal(&mut self, pos: CellPos) {
@@ -682,13 +766,14 @@ impl CsvEditor {
     }
 
     fn reveal_row(&mut self, row: usize) {
-        let row_h = self.scale.row_h as f64;
-        let top = row as f64 * row_h;
+        let row_h = self.row_height(row);
+        let top = self.row_y(row);
         let mut y = self.scroll_y;
         if top < y {
             y = top;
         } else if top + row_h > y + self.body_size.height as f64 {
-            y = top + row_h - self.body_size.height as f64;
+            // A row taller than the view shows its top.
+            y = (top + row_h - self.body_size.height as f64).min(top);
         }
         self.set_scroll(self.scroll_x, y);
     }
@@ -705,9 +790,13 @@ impl CsvEditor {
         self.set_scroll(x, self.scroll_y);
     }
 
+    /// The first row at least half in view.
     fn first_visible_row(&self) -> usize {
-        let row = (self.scroll_y / self.scale.row_h as f64 - 0.5).ceil().max(0.) as usize;
-        row.min(self.doc.row_count().saturating_sub(1))
+        let rows = self.doc.row_count();
+        let row = self.row_at_y(self.scroll_y);
+        let hidden = self.scroll_y - self.row_y(row);
+        let row = if hidden > self.row_height(row) / 2. { row + 1 } else { row };
+        row.min(rows.saturating_sub(1))
     }
 
     fn first_visible_col(&self) -> usize {
@@ -718,6 +807,50 @@ impl CsvEditor {
         let x = self.scroll_x;
         let col = self.col_x.partition_point(|&left| left <= x).saturating_sub(1).min(cols - 1);
         if col + 1 < cols && self.col_x[col + 1] - x < self.col_width(col) / 2. { col + 1 } else { col }
+    }
+
+    /// How column `col` shows text wider than the column.
+    pub(crate) fn text_wrap(&self, col: usize) -> TextWrap {
+        if col >= self.doc.col_count() {
+            return TextWrap::default();
+        }
+        self.col_wrap.get(&self.doc.col_id(col)).copied().unwrap_or_default()
+    }
+
+    /// Whether any column wraps, so rows can differ in height.
+    pub(crate) fn has_wrap_columns(&self) -> bool {
+        self.col_wrap.values().any(|&w| w == TextWrap::Wrap)
+    }
+
+    /// Sets the text wrapping of `cols` (display indices).
+    pub(crate) fn set_text_wrap(
+        &mut self,
+        cols: impl IntoIterator<Item = usize>,
+        wrap: TextWrap,
+        cx: &mut Context<Self>,
+    ) {
+        for col in cols {
+            if col >= self.doc.col_count() {
+                continue;
+            }
+            let id = self.doc.col_id(col);
+            if wrap == TextWrap::default() {
+                self.col_wrap.remove(&id);
+            } else {
+                self.col_wrap.insert(id, wrap);
+            }
+        }
+        self.invalidate_row_heights();
+        cx.notify();
+    }
+
+    /// Forgets measured row heights after anything that changes how rows wrap (column widths, wrapping,
+    /// zoom, edits). The grid measures the rows it draws again; structural edits shift display rows, so
+    /// everything is dropped rather than tracked.
+    pub(crate) fn invalidate_row_heights(&mut self) {
+        if !self.row_heights.is_empty() {
+            self.row_heights = Rc::default();
+        }
     }
 
     pub(crate) fn col_width(&self, col: usize) -> f32 {
@@ -746,11 +879,13 @@ impl CsvEditor {
             return;
         }
         let anchor = anchor.or_else(|| self.active_cell_anchor()).unwrap_or(point(0., 0.));
-        let row = (self.scroll_y + anchor.y as f64) / self.scale.row_h as f64;
+        let row = self.row_position(self.scroll_y + anchor.y as f64);
         let x = self.scroll_x + anchor.x;
         let old_x = self.col_x.clone();
         let old_zoom = self.scale.zoom;
         self.scale = Scale::new(zoom);
+        // Measured heights are in pixels at the old zoom.
+        self.invalidate_row_heights();
         self.sync_columns();
         let n = old_x.len() - 1;
         let new_x = if n == 0 {
@@ -762,13 +897,13 @@ impl CsvEditor {
             let frac = (x - old_x[col]) / (old_x[col + 1] - old_x[col]).max(1.);
             self.col_x[col] + frac * (self.col_x[col + 1] - self.col_x[col])
         };
-        self.set_scroll(new_x - anchor.x, row * self.scale.row_h as f64 - anchor.y as f64);
+        self.set_scroll(new_x - anchor.x, self.row_offset(row) - anchor.y as f64);
     }
 
     fn active_cell_anchor(&self) -> Option<Point<f32>> {
         let pos = self.selection.active();
         let x = self.col_x.get(pos.col)? - self.scroll_x;
-        let y = (pos.row as f64 * self.scale.row_h as f64 - self.scroll_y) as f32;
+        let y = (self.row_y(pos.row) - self.scroll_y) as f32;
         let visible = (0. ..self.body_size.width).contains(&x) && (0. ..self.body_size.height).contains(&y);
         visible.then(|| point(x, y))
     }
@@ -796,7 +931,7 @@ impl CsvEditor {
 
     pub(crate) fn autofit_cols(&mut self, cols: Range<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let rows = self.doc.row_count();
-        let first = (self.scroll_y / self.scale.row_h as f64) as usize;
+        let first = self.row_at_y(self.scroll_y);
         let visible = first..(first + self.page_rows() as usize + 2).min(rows);
         let sample: Vec<usize> =
             (0..rows.min(AUTOFIT_SAMPLE_ROWS)).chain(visible.filter(|&r| r >= AUTOFIT_SAMPLE_ROWS)).collect();
@@ -1078,8 +1213,9 @@ impl CsvEditor {
         let select_all = initial.is_none();
         let value = initial.unwrap_or_else(|| self.doc.cell(pos.row, pos.col).into_owned());
         self.reveal(pos);
-        if value.contains(['\n', '\r']) {
-            // The one-line cell editor cannot hold line breaks; edit these in the preview bar instead.
+        if value.contains(['\n', '\r']) || self.text_wrap(pos.col) == TextWrap::Wrap {
+            // The one-line cell editor cannot hold line breaks or show wrapped text; edit these in the
+            // preview bar instead.
             self.begin_preview_edit(pos, value, window, cx);
             return None;
         }
@@ -1415,6 +1551,8 @@ impl CsvEditor {
 
     pub(crate) fn changed(&mut self, cx: &mut Context<Self>) {
         self.version += 1;
+        // Edits change cell text and structural edits shift display rows.
+        self.invalidate_row_heights();
         self.sync_columns();
         self.selection.clamp(self.doc.bounds());
         self.set_scroll(self.scroll_x, self.scroll_y);
@@ -1714,10 +1852,13 @@ impl CsvEditor {
         });
         let delta_rows = after.active.row as isize - before.active.row as isize;
         self.selection = after;
-        if self.scroll_y > 0. && delta_rows != 0 {
-            self.scroll_y = (self.scroll_y + delta_rows as f64 * self.scale.row_h as f64).max(0.);
-        }
+        // Keep the same rows in view; row positions are taken before `changed` drops measured heights.
+        let shifted_top = (self.scroll_y > 0. && delta_rows != 0)
+            .then(|| (self.row_position(self.scroll_y) + delta_rows as f64).max(0.));
         self.changed(cx);
+        if let Some(top) = shifted_top {
+            self.set_scroll(self.scroll_x, self.row_offset(top));
+        }
         self.reveal(self.selection.active());
         self.set_message(if on { tr!("msg.header_on") } else { tr!("msg.header_off") }, cx);
     }
@@ -1852,6 +1993,10 @@ impl CsvEditor {
             .on_action(cx.listener(|this, _: &MoveRowsDown, _, cx| this.move_rows(1, cx)))
             .on_action(cx.listener(|this, _: &MoveColumnsLeft, _, cx| this.move_cols(-1, cx)))
             .on_action(cx.listener(|this, _: &MoveColumnsRight, _, cx| this.move_cols(1, cx)))
+            .on_action(cx.listener(|this, action: &SetTextWrap, _, cx| {
+                let cols: Vec<usize> = this.axis_ranges(|r| r.start.col..r.end.col + 1).into_iter().flatten().collect();
+                this.set_text_wrap(cols, action.wrap, cx);
+            }))
             .on_action(cx.listener(|this, _: &ToggleHeader, window, cx| this.toggle_header(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleCellPreview, window, cx| this.toggle_preview_expanded(window, cx)))
             .on_action(cx.listener(|this, _: &ConfirmNameBox, window, cx| this.confirm_goto(window, cx)))
@@ -2075,7 +2220,8 @@ impl CsvEditor {
         let gutter = s.gutter_width(&self.doc);
         let (col, top, height) = match edit.target {
             EditTarget::Cell(pos) => {
-                (pos.col, (s.header_h as f64 + pos.row as f64 * s.row_h as f64 - self.scroll_y) as f32, s.row_h)
+                // In a taller (wrapped) row the one-line editor covers the top band, where the text sits.
+                (pos.col, (s.header_h as f64 + self.row_y(pos.row) - self.scroll_y) as f32, s.row_h)
             }
             EditTarget::Header(col) => (col, 0., s.header_h),
         };
@@ -2148,13 +2294,14 @@ impl CsvEditor {
             .size_full()
             .overflow_hidden()
             .child(GridElement::new(cx.entity()))
-            .context_menu(move |menu, _, cx| {
+            .context_menu(move |menu, window, cx| {
                 // `context_target` is set by the grid's right-click handler right before the menu opens.
-                let (target, has_header, (multiple_rows, multiple_cols)) = editor
+                let (target, has_header, (multiple_rows, multiple_cols), wrap) = editor
                     .upgrade()
                     .map(|ed| {
                         let ed = ed.read(cx);
-                        (ed.context_target, ed.doc.has_header(), ed.multiple_axes_selected())
+                        let wrap = ed.text_wrap(ed.selection.active().col);
+                        (ed.context_target, ed.doc.has_header(), ed.multiple_axes_selected(), wrap)
                     })
                     .unwrap_or_default();
                 let menu = menu
@@ -2171,7 +2318,21 @@ impl CsvEditor {
                         .menu(delete_columns_label(multiple_cols), Box::new(DeleteColumns))
                         .separator()
                         .menu(tr!("menu.table.move_columns_left"), Box::new(MoveColumnsLeft))
-                        .menu(tr!("menu.table.move_columns_right"), Box::new(MoveColumnsRight)),
+                        .menu(tr!("menu.table.move_columns_right"), Box::new(MoveColumnsRight))
+                        .separator()
+                        .submenu(tr!("context.text_wrap"), window, cx, {
+                            let focus = focus.clone();
+                            move |menu, _, _| {
+                                // Checks the active column's mode, which the action sets on every selected column.
+                                let item = |menu: PopupMenu, label: String, mode: TextWrap| {
+                                    menu.menu_with_check(label, wrap == mode, Box::new(SetTextWrap { wrap: mode }))
+                                };
+                                let menu = menu.action_context(focus.clone());
+                                let menu = item(menu, tr!("context.text_wrap.overflow"), TextWrap::Overflow);
+                                let menu = item(menu, tr!("context.text_wrap.wrap"), TextWrap::Wrap);
+                                item(menu, tr!("context.text_wrap.clip"), TextWrap::Clip)
+                            }
+                        }),
                     ContextTarget::Rows => menu
                         .menu(tr!("menu.table.insert_row_above"), Box::new(InsertRowAbove))
                         .menu(tr!("menu.table.insert_row_below"), Box::new(InsertRowBelow))
@@ -2308,7 +2469,7 @@ impl EntityInputHandler for CsvEditor {
         let pos = self.selection.active();
         let s = self.scale;
         let x = s.gutter_width(&self.doc) + self.col_x.get(pos.col).copied().unwrap_or(0.) - self.scroll_x;
-        let y = s.header_h as f64 + pos.row as f64 * s.row_h as f64 - self.scroll_y;
+        let y = s.header_h as f64 + self.row_y(pos.row) - self.scroll_y;
         Some(Bounds::new(
             element_bounds.origin + point(px(x), px(y as f32)),
             size(px(self.col_width(pos.col)), px(s.row_h)),
@@ -2436,6 +2597,29 @@ fn rekey_ids(ids: &HashSet<ColId>, old_ids: &[ColId], new_ids: impl Iterator<Ite
     old_ids.iter().zip(new_ids).filter(|(old, _)| ids.contains(old)).map(|(_, new)| new).collect()
 }
 
+/// The column settings to remember: `remembered` updated with the `present` columns' settings, given
+/// left to right. Same-keyed present columns share one entry, taken from the leftmost; keys still
+/// `pending` (restored but not applied yet) keep their saved entry; entries left at the defaults go.
+fn merge_column_views(
+    remembered: &[ColumnView],
+    pending: &[ColumnView],
+    present: impl IntoIterator<Item = ColumnView>,
+) -> Vec<ColumnView> {
+    let mut views = remembered.to_vec();
+    let mut seen = HashSet::new();
+    for view in present {
+        if !seen.insert(view.key.clone()) || pending.iter().any(|p| p.key == view.key) {
+            continue;
+        }
+        match views.iter_mut().find(|v| v.key == view.key) {
+            Some(existing) => *existing = view,
+            None => views.push(view),
+        }
+    }
+    views.retain(|view| !view.is_empty());
+    views
+}
+
 /// Column position at offset `x` in the column edges `col_x`: the column's index plus the fraction of
 /// its width left of `x`.
 fn col_position(col_x: &[f32], x: f32) -> f64 {
@@ -2517,10 +2701,46 @@ mod tests {
     use fastcsv_core::{CellPos, ColId, Dialect, Document, Selection};
 
     use super::{
-        CoordFormat, GoToTarget, col_offset, col_position, parse_goto, rekey_ids, rekey_widths, rows_ready,
-        shift_selection_after_header_toggle,
+        CoordFormat, GoToTarget, col_offset, col_position, merge_column_views, parse_goto, rekey_ids, rekey_widths,
+        rows_ready, shift_selection_after_header_toggle,
     };
-    use crate::grid::column_letter;
+    use crate::{
+        file_state::{ColumnKey, ColumnView, TextWrap},
+        grid::column_letter,
+    };
+
+    fn named(name: &str, width: Option<f32>, wrap: TextWrap) -> ColumnView {
+        ColumnView { key: ColumnKey::Name(name.into()), width, wrap }
+    }
+
+    #[test]
+    fn column_settings_merge_by_key() {
+        let by_index = ColumnView { key: ColumnKey::Index(0), width: Some(90.), wrap: TextWrap::Clip };
+        let remembered =
+            [named("a", None, TextWrap::Wrap), named("gone", Some(70.), TextWrap::Overflow), by_index.clone()];
+        let present = [
+            // Reset to the defaults, so its saved entry goes.
+            named("a", None, TextWrap::Overflow),
+            named("b", Some(120.), TextWrap::Wrap),
+            // A later column with the same name does not override the first.
+            named("b", None, TextWrap::Clip),
+            named("plain", None, TextWrap::Overflow),
+        ];
+        assert_eq!(
+            merge_column_views(&remembered, &[], present),
+            vec![named("gone", Some(70.), TextWrap::Overflow), by_index, named("b", Some(120.), TextWrap::Wrap)]
+        );
+    }
+
+    #[test]
+    fn pending_column_settings_are_kept_until_applied() {
+        let saved = named("a", Some(80.), TextWrap::Wrap);
+        let present = [named("a", None, TextWrap::Overflow)];
+        assert_eq!(
+            merge_column_views(std::slice::from_ref(&saved), std::slice::from_ref(&saved), present),
+            vec![saved]
+        );
+    }
 
     fn target(line: usize, col: Option<usize>, format: Option<CoordFormat>) -> Option<GoToTarget> {
         Some(GoToTarget { line, col, format })

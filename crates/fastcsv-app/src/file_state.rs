@@ -1,4 +1,4 @@
-//! How each file was last viewed (header mode, cursor, scroll, column widths), persisted in
+//! How each file was last viewed (header mode, cursor, scroll, per-column width and wrapping), persisted in
 //! `file_state.json` beside `recent.json` and restored when the file is opened again.
 
 use std::path::{Path, PathBuf};
@@ -13,6 +13,19 @@ use crate::{
 
 pub const MAX_FILE_STATES: usize = 200;
 
+/// How a column shows text wider than the column.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextWrap {
+    /// Spill into empty cells to the right (the default).
+    #[default]
+    Overflow,
+    /// Break into lines within the column; the row grows to fit.
+    Wrap,
+    /// Cut at the column's edge.
+    Clip,
+}
+
 /// How a file was last viewed.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -26,10 +39,40 @@ pub struct FileView {
     pub top_row: f64,
     /// First visible column plus the fraction of its width scrolled past.
     pub left_col: f64,
-    /// Column count when saved; `col_widths` is ignored if the file's column count changed.
-    pub col_count: usize,
-    /// Widths the user set by dragging or auto-fit, as (original column index, width at 100% zoom).
-    pub col_widths: Vec<(usize, f32)>,
+    /// Per-column settings that differ from the defaults.
+    pub columns: Vec<ColumnView>,
+}
+
+/// Which column a remembered setting belongs to: its header name when the file has a header row, since
+/// positions change as columns are added, removed or moved, and its position only when there is no
+/// header. Both kinds are kept, so toggling the header keeps the other kind's settings.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ColumnKey {
+    Name(String),
+    Index(usize),
+}
+
+/// What is remembered about one column.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ColumnView {
+    pub key: ColumnKey,
+    /// Width the user set by dragging or auto-fit, at 100% zoom.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<f32>,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub wrap: TextWrap,
+}
+
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
+impl ColumnView {
+    /// Whether this records nothing beyond the defaults.
+    pub fn is_empty(&self) -> bool {
+        self.width.is_none() && self.wrap == TextWrap::default()
+    }
 }
 
 impl FileView {
@@ -40,7 +83,10 @@ impl FileView {
                 *value = 0.0;
             }
         }
-        self.col_widths.retain(|(_, width)| width.is_finite());
+        for column in &mut self.columns {
+            column.width = column.width.filter(|w| w.is_finite());
+        }
+        self.columns.retain(|column| !column.is_empty());
         self
     }
 }
@@ -135,7 +181,7 @@ impl FileStates {
 mod tests {
     use std::path::Path;
 
-    use super::{FileStates, FileView, MAX_FILE_STATES};
+    use super::{ColumnKey, ColumnView, FileStates, FileView, MAX_FILE_STATES, TextWrap};
 
     fn at_row(row: usize) -> FileView {
         FileView { cursor_row: row, ..FileView::default() }
@@ -211,8 +257,11 @@ mod tests {
             cursor_col: 2,
             top_row: 12.5,
             left_col: 1.25,
-            col_count: 3,
-            col_widths: vec![(0, 80.0), (2, 140.5)],
+            columns: vec![
+                ColumnView { key: ColumnKey::Name("id".into()), width: Some(80.0), wrap: TextWrap::Overflow },
+                ColumnView { key: ColumnKey::Name("note".into()), width: None, wrap: TextWrap::Wrap },
+                ColumnView { key: ColumnKey::Index(2), width: Some(140.5), wrap: TextWrap::Clip },
+            ],
         };
         states.record(&dir.path().join("a.csv"), view.clone());
         states.record(&dir.path().join("b.csv"), at_row(1));
@@ -242,10 +291,15 @@ mod tests {
     fn non_finite_values_are_dropped_so_the_file_stays_loadable() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("file_state.json");
+        let column = |i: usize, width: f32| ColumnView {
+            key: ColumnKey::Index(i),
+            width: Some(width),
+            wrap: TextWrap::Overflow,
+        };
         let view = FileView {
             top_row: f64::NAN,
             left_col: f64::INFINITY,
-            col_widths: vec![(0, f32::NAN), (1, 90.0)],
+            columns: vec![column(0, f32::NAN), column(1, 90.0)],
             ..FileView::default()
         };
         let mut states = FileStates::default();
@@ -257,7 +311,7 @@ mod tests {
         let loaded = FileStates::load_from(&file);
         assert_eq!(
             loaded.view(&dir.path().join("a.csv")),
-            Some(&FileView { col_widths: vec![(1, 90.0)], ..FileView::default() })
+            Some(&FileView { columns: vec![column(1, 90.0)], ..FileView::default() })
         );
     }
 }
