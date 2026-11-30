@@ -16,7 +16,10 @@ pub const REPLACE_QUERY: &str = "ReplaceQuery";
 pub const GOTO_LINE: &str = "GoToLine";
 pub const NAME_BOX: &str = "NameBox";
 
-actions!(workspace, [NewFile, NewWindow, Open, Save, SaveAs, CloseTab, NextTab, PrevTab, ClearRecent, Exit]);
+actions!(
+    workspace,
+    [NewFile, NewWindow, Open, Save, SaveAs, CloseTab, CloseAllTabs, CopyFullPath, NextTab, PrevTab, ClearRecent, Exit]
+);
 
 /// Opens an entry from File > Open Recent; menu-only, so it is not loadable from keymap JSON.
 #[derive(Clone, Debug, PartialEq, Action)]
@@ -119,6 +122,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-s", Save, ws),
         KeyBinding::new("ctrl-shift-s", SaveAs, ws),
         KeyBinding::new("ctrl-w", CloseTab, ws),
+        KeyBinding::new("ctrl-k ctrl-w", CloseAllTabs, ws),
+        KeyBinding::new("ctrl-k p", CopyFullPath, ws),
         KeyBinding::new("alt-f4", Exit, ws),
         KeyBinding::new("ctrl-tab", NextTab, ws),
         KeyBinding::new("ctrl-shift-tab", PrevTab, ws),

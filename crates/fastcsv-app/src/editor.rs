@@ -168,15 +168,11 @@ pub enum Drag {
     MoveRows {
         grab: usize,
         start: f32,
-        offset: f32,
-        pos: f32,
         target: Option<usize>,
     },
     MoveCols {
         grab: usize,
         start: f32,
-        offset: f32,
-        pos: f32,
         target: Option<usize>,
     },
     VThumb {

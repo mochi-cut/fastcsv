@@ -1,7 +1,7 @@
 //! Custom menu bar mirroring `gpui_component::menu::AppMenuBar`, using `.top_0()` instead of `.top_1()` so dropdowns sit flush under trigger buttons.
 
 use gpui_kit::{
-    Action, Anchor, App, AppContext as _, ClickEvent, Context, DismissEvent, Entity, FocusHandle, Focusable as _,
+    Action, Anchor, App, AppContext as _, ClickEvent, Context, DismissEvent, Div, Entity, FocusHandle, Focusable as _,
     InteractiveElement as _, IntoElement, KeyContext, Keystroke, MouseButton, OwnedMenu, OwnedMenuItem,
     ParentElement as _, Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, Window, anchored,
@@ -318,10 +318,42 @@ fn resolve_menu_shortcut(action: &dyn Action, window: &Window) -> Option<SharedS
             window.highest_precedence_binding_for_action_in_context(action, key_ctx)
         })
         .or_else(|| window.highest_precedence_binding_for_action_in_context(action, KeyContext::default()))?;
-    let stroke = binding.keystrokes().first()?;
-    let formatted =
-        Kbd::format(&Keystroke { modifiers: *stroke.modifiers(), key: stroke.key().into(), key_char: None });
+    let formatted = binding
+        .keystrokes()
+        .iter()
+        .map(|stroke| {
+            Kbd::format(&Keystroke { modifiers: *stroke.modifiers(), key: stroke.key().into(), key_char: None })
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
     Some(SharedString::from(formatted))
+}
+
+fn shortcut_contents(name: String, shortcut: SharedString) -> impl Fn(&mut Window, &mut App) -> Div {
+    move |_, cx| {
+        h_flex()
+            .flex_grow(1.)
+            .gap_3()
+            .items_center()
+            .justify_between()
+            .child(div().whitespace_nowrap().child(name.clone()))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .text_xs()
+                    .line_height(relative(1.))
+                    .text_color(cx.theme().muted_foreground)
+                    .child(shortcut.clone()),
+            )
+    }
+}
+
+pub(crate) fn menu_item_with_shortcut(name: String, action: &dyn Action, window: &Window) -> PopupMenuItem {
+    match resolve_menu_shortcut(action, window) {
+        Some(shortcut) => PopupMenuItem::element(shortcut_contents(name, shortcut)),
+        None => PopupMenuItem::new(name),
+    }
 }
 
 fn populate_menu_items(
@@ -355,25 +387,7 @@ fn populate_menu_items(
                 let boxed = action.boxed_clone();
                 match shortcut {
                     Some(shortcut) => {
-                        // Same layout as a plain item's label and shortcut hint, resolved against canonical
-                        // app key contexts so hints never disappear when focus leaves the grid.
-                        let render_item = move |_: &mut Window, cx: &mut App| {
-                            h_flex()
-                                .flex_grow(1.)
-                                .gap_3()
-                                .items_center()
-                                .justify_between()
-                                .child(div().whitespace_nowrap().child(name.clone()))
-                                .child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .whitespace_nowrap()
-                                        .text_xs()
-                                        .line_height(relative(1.))
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(shortcut.clone()),
-                                )
-                        };
+                        let render_item = shortcut_contents(name, shortcut);
                         if is_header_toggle && !disabled {
                             menu = menu.menu_element_with_check(checked, boxed, render_item);
                         } else {

@@ -38,9 +38,9 @@ context.tab.close:
 context.tab.close_all:
   en: "Close All Tabs"
   ja: "すべてのタブを閉じる"
-context.tab.copy_path:
-  en: "Copy Path"
-  ja: "パスをコピー"
+context.tab.copy_full_path:
+  en: "Copy Full Path"
+  ja: "フルパスをコピー"
 menu.edit:
   en: "Edit"
   ja: "編集"
