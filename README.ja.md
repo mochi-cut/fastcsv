@@ -110,7 +110,7 @@ fastcsv --version                     # バージョンを表示（-v でも可�
 | タブを閉じる | `Ctrl+W` |
 | すべてのタブを閉じる | `Ctrl+Shift+W` |
 | 現在のタブのフルパスをコピー | `Alt+Shift+C` |
-| 終了 | `Alt+F4` |
+| 終了 | `Ctrl+Q` |
 | 次のタブへ切り替え | `Ctrl+Tab` |
 | 前のタブへ切り替え | `Ctrl+Shift+Tab` |
 
@@ -157,11 +157,12 @@ fastcsv --version                     # バージョンを表示（-v でも可�
 
 | 操作 | キー |
 | --- | --- |
-| 行または列を挿入（列選択中は左に列、通常は上に行） | `Ctrl+Alt+=` / `Ctrl+Alt++` / `Ctrl+Alt+;` |
-| 行または列を削除（列選択中は列、通常は行） | `Ctrl+Alt+-` |
 | 下に行を挿入 | `Ctrl+Enter` |
 | 上に行を挿入 | `Ctrl+Shift+Enter` |
 | 行を削除 | `Ctrl+Shift+K` |
+| 右に列を挿入 | `Ctrl+Alt+Enter` |
+| 左に列を挿入 | `Ctrl+Alt+Shift+Enter` |
+| 列を削除 | `Ctrl+Alt+Shift+K` |
 | 行を上下に移動 | `Alt+↑` / `Alt+↓` |
 | 列を左右に移動 | `Alt+←` / `Alt+→` |
 

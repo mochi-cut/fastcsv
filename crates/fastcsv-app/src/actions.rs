@@ -70,10 +70,6 @@ actions!(
         Paste,
         Undo,
         Redo,
-        /// Inserts columns when full columns are selected, otherwise rows.
-        InsertCells,
-        /// Deletes columns when full columns are selected, otherwise rows.
-        DeleteCells,
         InsertRowAbove,
         InsertRowBelow,
         DeleteRows,
@@ -84,8 +80,6 @@ actions!(
         MoveColumnsRight,
         MoveRowsUp,
         MoveRowsDown,
-        RenameColumn,
-        AutoFitColumns,
         ToggleHeader,
         ToggleCellPreview,
         OpenFind,
@@ -106,7 +100,6 @@ actions!(cell_editor, [CommitDown, CommitUp, CommitRight, CommitLeft, CancelEdit
 
 pub fn bind_keys(cx: &mut App) {
     let ws = Some(WORKSPACE);
-    let ed = Some(EDITOR);
     let grid = Some(GRID);
     let cell_input = Some("CellEditor > Input");
     let preview_input = Some("CellPreview > Input");
@@ -124,7 +117,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-w", CloseTab, ws),
         KeyBinding::new("ctrl-shift-w", CloseAllTabs, ws),
         KeyBinding::new("alt-shift-c", CopyFullPath, ws),
-        KeyBinding::new("alt-f4", Exit, ws),
+        KeyBinding::new("ctrl-q", Exit, ws),
         KeyBinding::new("ctrl-tab", NextTab, ws),
         KeyBinding::new("ctrl-shift-tab", PrevTab, ws),
         // On Windows, shifted symbols arrive as the shifted char (US Ctrl+Shift+= and JIS Ctrl+Shift+; -> "ctrl-+"; JIS Ctrl+Shift+- -> "ctrl-=").
@@ -134,11 +127,13 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-=", ZoomIn, ws),
         KeyBinding::new("ctrl--", ZoomOut, ws),
         KeyBinding::new("ctrl-0", ResetZoom, ws),
-        KeyBinding::new("ctrl-f", OpenFind, ed),
-        KeyBinding::new("ctrl-h", OpenReplace, ed),
-        KeyBinding::new("f3", FindNext, ed),
-        KeyBinding::new("shift-f3", FindPrev, ed),
-        KeyBinding::new("ctrl-g", OpenGoToLine, ed),
+        // The workspace handles these, and the find bar lives outside `CsvEditor`, so bind them where they
+        // keep working while its inputs have focus.
+        KeyBinding::new("ctrl-f", OpenFind, ws),
+        KeyBinding::new("ctrl-h", OpenReplace, ws),
+        KeyBinding::new("f3", FindNext, ws),
+        KeyBinding::new("shift-f3", FindPrev, ws),
+        KeyBinding::new("ctrl-g", OpenGoToLine, ws),
         KeyBinding::new("up", MoveUp, grid),
         KeyBinding::new("down", MoveDown, grid),
         KeyBinding::new("left", MoveLeft, grid),
@@ -180,14 +175,13 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-z", Redo, grid),
         // Registered last so Ctrl+Y takes precedence and is shown in menus.
         KeyBinding::new("ctrl-y", Redo, grid),
-        // Same JIS/US shifted-symbol variants as ZoomIn; uses Ctrl+Alt since Ctrl+=/- are reserved for zoom.
-        KeyBinding::new("ctrl-alt-+", InsertCells, grid),
-        KeyBinding::new("ctrl-alt-;", InsertCells, grid),
-        KeyBinding::new("ctrl-alt-=", InsertCells, grid),
-        KeyBinding::new("ctrl-alt--", DeleteCells, grid),
         KeyBinding::new("ctrl-enter", InsertRowBelow, grid),
         KeyBinding::new("ctrl-shift-enter", InsertRowAbove, grid),
         KeyBinding::new("ctrl-shift-k", DeleteRows, grid),
+        // Adding Alt to a row binding gives its column counterpart.
+        KeyBinding::new("ctrl-alt-enter", InsertColumnRight, grid),
+        KeyBinding::new("ctrl-alt-shift-enter", InsertColumnLeft, grid),
+        KeyBinding::new("ctrl-alt-shift-k", DeleteColumns, grid),
         KeyBinding::new("alt-up", MoveRowsUp, grid),
         KeyBinding::new("alt-down", MoveRowsDown, grid),
         KeyBinding::new("alt-left", MoveColumnsLeft, grid),

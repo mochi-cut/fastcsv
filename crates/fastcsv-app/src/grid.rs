@@ -830,29 +830,20 @@ fn drag_marker_start(edge: Pixels, low: Pixels, high: Pixels, width: Pixels) -> 
     (low <= edge && edge <= high && width <= high - low).then(|| (edge - width / 2.).clamp(low, high - width))
 }
 
-fn move_preview_range(source: Range<usize>, insertion: usize) -> Option<Range<usize>> {
-    if (source.start..=source.end).contains(&insertion) {
-        return None;
-    }
-    // The insertion gap is measured before the source is removed. Use the resulting slots
-    // for the preview so its edges stay on grid lines even when columns have different widths.
-    let count = source.len();
-    let start = if insertion < source.start { insertion } else { insertion - count };
-    Some(start..start + count)
+/// Whether dropping `source` at gap `insertion` would move it; gaps inside or at its edges leave it in place.
+fn moves(source: Range<usize>, insertion: usize) -> bool {
+    !(source.start..=source.end).contains(&insertion)
 }
 
+/// Marks where a row or column drag would drop with a line at the insertion gap.
 fn paint_move_feedback(geo: &Geometry, drag: Option<Drag>, range: CellRange, palette: &Palette, window: &mut Window) {
     let line = px(3.);
     match drag {
         Some(Drag::MoveCols { target: Some(target), .. }) => {
-            let Some(slots) = move_preview_range(range.start.col..range.end.col + 1, target) else { return };
+            if !moves(range.start.col..range.end.col + 1, target) {
+                return;
+            }
             let area = Bounds::from_corners(point(geo.body.left(), geo.header.top()), geo.body.bottom_right());
-            let ghost = Bounds::from_corners(
-                point(geo.col_left(slots.start), area.top()),
-                point(geo.col_left(slots.end), area.bottom()),
-            );
-            paint_clipped_fill(ghost, area, palette.drag_ghost, window);
-            paint_grid_outline(ghost, area, px(1.), palette.selection_border, window);
             if let Some(x) = drag_marker_start(geo.col_left(target), area.left(), area.right(), line) {
                 window.paint_quad(fill(
                     Bounds::new(point(x, area.top()), size(line, area.size.height)),
@@ -861,14 +852,10 @@ fn paint_move_feedback(geo: &Geometry, drag: Option<Drag>, range: CellRange, pal
             }
         }
         Some(Drag::MoveRows { target: Some(target), .. }) => {
-            let Some(slots) = move_preview_range(range.start.row..range.end.row + 1, target) else { return };
+            if !moves(range.start.row..range.end.row + 1, target) {
+                return;
+            }
             let area = Bounds::from_corners(point(geo.gutter.left(), geo.body.top()), geo.body.bottom_right());
-            let ghost = Bounds::from_corners(
-                point(area.left(), geo.row_top(slots.start)),
-                point(area.right(), geo.row_top(slots.end)),
-            );
-            paint_clipped_fill(ghost, area, palette.drag_ghost, window);
-            paint_grid_outline(ghost, area, px(1.), palette.selection_border, window);
             if let Some(y) = drag_marker_start(geo.row_top(target), area.top(), area.bottom(), line) {
                 window.paint_quad(fill(
                     Bounds::new(point(area.left(), y), size(area.size.width, line)),
@@ -1212,9 +1199,7 @@ mod tests {
     use fastcsv_core::CellPos;
     use gpui_kit::{Bounds, point, px, size};
 
-    use super::{
-        Geometry, Hit, Metrics, Scale, column_letter, display_text, drag_marker_start, is_web_url, move_preview_range,
-    };
+    use super::{Geometry, Hit, Metrics, Scale, column_letter, display_text, drag_marker_start, is_web_url, moves};
 
     #[test]
     fn letters() {
@@ -1250,11 +1235,11 @@ mod tests {
     }
 
     #[test]
-    fn drag_preview_uses_destination_grid_slots() {
-        assert_eq!(move_preview_range(2..5, 0), Some(0..3));
-        assert_eq!(move_preview_range(2..5, 7), Some(4..7));
+    fn drop_gaps_at_or_inside_the_source_do_not_move() {
+        assert!(moves(2..5, 0));
+        assert!(moves(2..5, 7));
         for insertion in 2..=5 {
-            assert_eq!(move_preview_range(2..5, insertion), None);
+            assert!(!moves(2..5, insertion));
         }
     }
 

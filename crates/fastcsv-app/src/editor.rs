@@ -1842,12 +1842,6 @@ impl CsvEditor {
             .on_action(cx.listener(|this, _: &Paste, _, cx| this.paste(cx)))
             .on_action(cx.listener(|this, _: &Undo, _, cx| this.undo(cx)))
             .on_action(cx.listener(|this, _: &Redo, _, cx| this.redo(cx)))
-            .on_action(cx.listener(|this, _: &InsertCells, _, cx| {
-                if this.whole_columns_selected() { this.insert_cols(false, cx) } else { this.insert_rows(false, cx) }
-            }))
-            .on_action(cx.listener(|this, _: &DeleteCells, _, cx| {
-                if this.whole_columns_selected() { this.delete_cols(cx) } else { this.delete_rows(cx) }
-            }))
             .on_action(cx.listener(|this, _: &InsertRowAbove, _, cx| this.insert_rows(false, cx)))
             .on_action(cx.listener(|this, _: &InsertRowBelow, _, cx| this.insert_rows(true, cx)))
             .on_action(cx.listener(|this, _: &DeleteRows, _, cx| this.delete_rows(cx)))
@@ -1858,15 +1852,6 @@ impl CsvEditor {
             .on_action(cx.listener(|this, _: &MoveRowsDown, _, cx| this.move_rows(1, cx)))
             .on_action(cx.listener(|this, _: &MoveColumnsLeft, _, cx| this.move_cols(-1, cx)))
             .on_action(cx.listener(|this, _: &MoveColumnsRight, _, cx| this.move_cols(1, cx)))
-            .on_action(cx.listener(|this, _: &RenameColumn, window, cx| {
-                let col = this.selection.active().col;
-                this.start_header_edit(col, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &AutoFitColumns, window, cx| {
-                for cols in this.axis_ranges(|r| r.start.col..r.end.col + 1) {
-                    this.autofit_cols(cols, window, cx);
-                }
-            }))
             .on_action(cx.listener(|this, _: &ToggleHeader, window, cx| this.toggle_header(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleCellPreview, window, cx| this.toggle_preview_expanded(window, cx)))
             .on_action(cx.listener(|this, _: &ConfirmNameBox, window, cx| this.confirm_goto(window, cx)))
@@ -2113,31 +2098,42 @@ impl CsvEditor {
         let width = (text_width + 2. * s.pad + 12. * s.zoom).max(self.col_width(col)).min(max_width);
         // Outset border so inner bounds match the cell and text stays aligned.
         let border = 2.;
+        let editor = div()
+            .key_context(CELL_EDITOR)
+            // Prevent clicks inside the input from reaching the grid and committing the edit.
+            .occlude()
+            .absolute()
+            // Positioned in the clip layer below, whose origin is `border` up and left of the grid pane.
+            .left(px(left))
+            .top(px(top))
+            .w(px(width + 2. * border))
+            .h(px(height + 2. * border))
+            .border(px(border))
+            .border_color(palette.active_cell)
+            .bg(palette.background)
+            .shadow_md()
+            .child(
+                Input::new(input)
+                    .appearance(false)
+                    .bordered(false)
+                    .size_full()
+                    .pl(px(s.pad))
+                    .pr(px(s.pad))
+                    .py_0()
+                    .text_size(px(s.font_size))
+                    .line_height(px(height)),
+            );
+        // Clip to the grid pane grown by the border width, so the outset border stays whole and overlaps
+        // the bar above when editing the header row, which sits on the pane's top edge.
         Some(
             div()
-                .key_context(CELL_EDITOR)
-                // Prevent clicks inside the input from reaching the grid and committing the edit.
-                .occlude()
                 .absolute()
-                .left(px(left - border))
-                .top(px(top - border))
-                .w(px(width + 2. * border))
-                .h(px(height + 2. * border))
-                .border(px(border))
-                .border_color(palette.active_cell)
-                .bg(palette.background)
-                .shadow_md()
-                .child(
-                    Input::new(input)
-                        .appearance(false)
-                        .bordered(false)
-                        .size_full()
-                        .pl(px(s.pad))
-                        .pr(px(s.pad))
-                        .py_0()
-                        .text_size(px(s.font_size))
-                        .line_height(px(height)),
-                )
+                .top(px(-border))
+                .left(px(-border))
+                .right(px(-border))
+                .bottom(px(-border))
+                .overflow_hidden()
+                .child(editor)
                 .into_any_element(),
         )
     }
@@ -2150,6 +2146,7 @@ impl CsvEditor {
             .key_context(GRID)
             .track_focus(&self.focus_handle)
             .size_full()
+            .overflow_hidden()
             .child(GridElement::new(cx.entity()))
             .context_menu(move |menu, _, cx| {
                 // `context_target` is set by the grid's right-click handler right before the menu opens.
@@ -2174,10 +2171,7 @@ impl CsvEditor {
                         .menu(delete_columns_label(multiple_cols), Box::new(DeleteColumns))
                         .separator()
                         .menu(tr!("menu.table.move_columns_left"), Box::new(MoveColumnsLeft))
-                        .menu(tr!("menu.table.move_columns_right"), Box::new(MoveColumnsRight))
-                        .separator()
-                        .menu_with_disabled(tr!("menu.table.rename_column"), Box::new(RenameColumn), !has_header)
-                        .menu(tr!("menu.view.autofit"), Box::new(AutoFitColumns)),
+                        .menu(tr!("menu.table.move_columns_right"), Box::new(MoveColumnsRight)),
                     ContextTarget::Rows => menu
                         .menu(tr!("menu.table.insert_row_above"), Box::new(InsertRowAbove))
                         .menu(tr!("menu.table.insert_row_below"), Box::new(InsertRowBelow))
@@ -2194,17 +2188,14 @@ impl CsvEditor {
                         .menu(delete_rows_label(multiple_rows), Box::new(DeleteRows))
                         .menu(delete_columns_label(multiple_cols), Box::new(DeleteColumns))
                         .separator()
-                        .menu(
-                            if has_header { tr!("context.header_off") } else { tr!("context.header_on") },
-                            Box::new(ToggleHeader),
-                        ),
+                        // Same label and check mark as View > Use First Row as Header.
+                        .menu_with_check(tr!("menu.view.header_row"), has_header, Box::new(ToggleHeader)),
                 }
             });
         div()
             .relative()
             .flex_1()
             .min_h_0()
-            .overflow_hidden()
             .child(grid)
             .children(self.render_cell_editor(palette, window, cx))
             .into_any_element()
