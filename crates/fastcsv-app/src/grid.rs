@@ -202,6 +202,13 @@ impl Geometry {
         )
     }
 
+    fn range_bounds(&self, range: CellRange) -> Bounds<Pixels> {
+        Bounds::from_corners(
+            point(self.col_left(range.start.col), self.row_top(range.start.row)),
+            point(self.col_left(range.end.col + 1), self.row_top(range.end.row + 1)),
+        )
+    }
+
     fn visible_rows(&self) -> std::ops::Range<usize> {
         let h = self.row_h as f64;
         let first = (self.scroll_y / h).floor() as usize;
@@ -291,14 +298,21 @@ pub struct GridPrepaint {
     /// Vertical then horizontal scrollbar thumb, when that axis scrolls.
     thumb_hitboxes: [Option<Hitbox>; 2],
     cells: Vec<TextPaint>,
-    edited: Vec<Bounds<Pixels>>,
     matches: Vec<(Bounds<Pixels>, bool)>,
     v_lines: Vec<Bounds<Pixels>>,
     headers: Vec<TextPaint>,
     row_labels: Vec<TextPaint>,
     corner_label: Option<TextPaint>,
-    full_cols: bool,
-    full_rows: bool,
+    selection_ranges: Vec<CellRange>,
+}
+
+fn is_web_url(value: &str) -> bool {
+    let value = value.trim();
+    let Some((scheme, _)) = value.split_once("://") else { return false };
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return false;
+    }
+    !value.chars().any(char::is_whitespace) && url::Url::parse(value).is_ok_and(|url| url.has_host())
 }
 
 pub(crate) fn display_text(value: &str) -> SharedString {
@@ -433,7 +447,6 @@ impl Element for GridElement {
             None => (None, None),
         };
         let mut cells = Vec::with_capacity(row_range.len() * ncols);
-        let mut edited = Vec::new();
         let mut v_lines = Vec::with_capacity(row_range.len() * ncols);
         for r in row_range.clone() {
             let row = doc.row(r);
@@ -443,14 +456,12 @@ impl Element for GridElement {
             for (i, c) in col_range.clone().enumerate() {
                 let pos = CellPos::new(r, c);
                 let cell = geo.cell_bounds(pos);
-                if doc.is_unsaved_cell(&row, c) {
-                    edited.push(cell);
-                }
                 if editing_cell == Some(pos) || values[i].is_empty() {
                     continue;
                 }
                 let numeric = parse_number(&values[i]).is_some();
-                let line = shape(display_text(&values[i]), palette.foreground, false, window);
+                let color = if is_web_url(&values[i]) { palette.link_foreground } else { palette.foreground };
+                let line = shape(display_text(&values[i]), color, false, window);
                 let mut clip_right = cell.right() - px(1.);
                 if !numeric && line.width > cell.size.width - pad * 2. {
                     let mut j = i + 1;
@@ -503,8 +514,7 @@ impl Element for GridElement {
         }
 
         let range = selection.range();
-        let full_cols = ed.full_cols_selected();
-        let full_rows = ed.full_rows_selected();
+        let selection_ranges: Vec<_> = ed.selection_ranges().collect();
         let has_header = doc.has_header();
         let mut headers = Vec::with_capacity(ncols);
         for c in col_range.clone() {
@@ -513,7 +523,7 @@ impl Element for GridElement {
             }
             let left = geo.col_left(c);
             let right = geo.col_left(c + 1);
-            let strong = full_cols && range.cols().contains(&c);
+            let strong = selection_ranges.iter().any(|r| r.row_count() == geo.rows && r.cols().contains(&c));
             let name = doc.header_name(c);
             let line = if name.is_empty() {
                 let color = if strong { palette.header_selected_foreground } else { palette.muted_foreground };
@@ -531,7 +541,8 @@ impl Element for GridElement {
         let mut row_labels = Vec::with_capacity(row_range.len());
         for r in row_range {
             let top = geo.row_top(r);
-            let strong = full_rows && range.rows().contains(&r);
+            let strong =
+                selection_ranges.iter().any(|range| range.col_count() == geo.cols && range.rows().contains(&r));
             let color = if strong { palette.header_selected_foreground } else { palette.muted_foreground };
             let line = shape(doc.line_of(r).to_string().into(), color, false, window);
             row_labels.push(TextPaint {
@@ -548,7 +559,7 @@ impl Element for GridElement {
 
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         let mut grab_zones = Vec::new();
-        if ed.whole_columns_selected() {
+        if ed.whole_columns_selected() && !ed.has_multiple_ranges() {
             let x0 = geo.col_left(range.start.col).max(geo.header.left());
             let x1 = geo.col_left(range.end.col + 1).min(geo.header.right());
             if x1 > x0 {
@@ -556,7 +567,7 @@ impl Element for GridElement {
                 grab_zones.push(window.insert_hitbox(zone, HitboxBehavior::Normal));
             }
         }
-        if ed.whole_rows_selected() {
+        if ed.whole_rows_selected() && !ed.has_multiple_ranges() {
             let y0 = geo.row_top(range.start.row).max(geo.gutter.top());
             let y1 = geo.row_top(range.end.row + 1).min(geo.gutter.bottom());
             if y1 > y0 {
@@ -585,14 +596,12 @@ impl Element for GridElement {
             resize_hitboxes,
             thumb_hitboxes,
             cells,
-            edited,
             matches,
             v_lines,
             headers,
             row_labels,
             corner_label,
-            full_cols,
-            full_rows,
+            selection_ranges,
         }
     }
 
@@ -617,22 +626,15 @@ impl Element for GridElement {
         let header_h = px(state.scale.header_h);
         let line_color = palette.grid_line;
         let range = selection.range();
-        let selection_bounds = || {
-            Bounds::from_corners(
-                point(geo.col_left(range.start.col), geo.row_top(range.start.row)),
-                point(geo.col_left(range.end.col + 1), geo.row_top(range.end.row) + row_h),
-            )
-        };
 
         window.with_content_mask(Some(ContentMask { bounds: geo.body }), |window| {
-            for b in &state.edited {
-                window.paint_quad(fill(*b, palette.unsaved_cell));
-            }
             for (b, current) in &state.matches {
                 window.paint_quad(fill(*b, if *current { palette.search_current } else { palette.search_match }));
             }
             if has_cells {
-                window.paint_quad(fill(selection_bounds(), palette.selection));
+                for &range in &state.selection_ranges {
+                    paint_clipped_fill(geo.range_bounds(range), geo.body, palette.selection, window);
+                }
             }
 
             let rows = geo.visible_rows();
@@ -656,32 +658,31 @@ impl Element for GridElement {
             }
 
             if has_cells {
-                if !range.is_single() {
-                    window.paint_quad(outline(selection_bounds(), palette.selection_border, BorderStyle::Solid));
+                for &range in &state.selection_ranges {
+                    if !range.is_single() || state.selection_ranges.len() > 1 {
+                        paint_grid_outline(geo.range_bounds(range), geo.body, px(1.), palette.selection_border, window);
+                    }
                 }
-                let active = geo.cell_bounds(selection.active());
-                window.paint_quad(quad(
-                    active,
-                    px(0.),
-                    transparent_black(),
-                    px(2.),
-                    palette.active_cell,
-                    BorderStyle::Solid,
-                ));
+                paint_grid_outline(geo.cell_bounds(selection.active()), geo.body, px(2.), palette.active_cell, window);
             }
         });
 
         window.paint_quad(fill(geo.header, palette.header_background));
         window.with_content_mask(Some(ContentMask { bounds: geo.header }), |window| {
-            if has_cells {
-                let x0 = geo.col_left(range.start.col);
-                let x1 = geo.col_left(range.end.col + 1);
-                window.paint_quad(fill(
-                    Bounds::from_corners(point(x0, geo.header.top()), point(x1, geo.header.bottom())),
-                    if state.full_cols { palette.header_selected } else { palette.header_highlight },
-                ));
-            }
             for c in geo.visible_cols() {
+                if has_cells {
+                    let column_ranges = state.selection_ranges.iter().filter(|range| range.cols().contains(&c));
+                    if let Some(color) =
+                        header_highlight(column_ranges, |range| range.row_count() == geo.rows, &palette)
+                    {
+                        let left = geo.col_left(c);
+                        let width = geo.col_left(c + 1) - left;
+                        window.paint_quad(fill(
+                            Bounds::new(point(left, geo.header.top()), size(width, geo.header.size.height)),
+                            color,
+                        ));
+                    }
+                }
                 let x = geo.col_left(c + 1) - px(1.);
                 window.paint_quad(fill(
                     Bounds::new(point(x, geo.header.top()), size(px(1.), geo.header.size.height)),
@@ -701,17 +702,19 @@ impl Element for GridElement {
 
         window.paint_quad(fill(geo.gutter, palette.header_background));
         window.with_content_mask(Some(ContentMask { bounds: geo.gutter }), |window| {
-            if has_cells {
-                let y0 = geo.row_top(range.start.row);
-                let y1 = geo.row_top(range.end.row) + row_h;
-                window.paint_quad(fill(
-                    Bounds::from_corners(point(geo.gutter.left(), y0), point(geo.gutter.right(), y1)),
-                    if state.full_rows { palette.header_selected } else { palette.header_highlight },
-                ));
-            }
             // Row dividers mirror the column dividers drawn in the header.
             for r in geo.visible_rows() {
-                let y = geo.row_top(r) + row_h - px(1.);
+                let top = geo.row_top(r);
+                if has_cells {
+                    let row_ranges = state.selection_ranges.iter().filter(|range| range.rows().contains(&r));
+                    if let Some(color) = header_highlight(row_ranges, |range| range.col_count() == geo.cols, &palette) {
+                        window.paint_quad(fill(
+                            Bounds::new(point(geo.gutter.left(), top), size(geo.gutter.size.width, row_h)),
+                            color,
+                        ));
+                    }
+                }
+                let y = top + row_h - px(1.);
                 window.paint_quad(fill(
                     Bounds::new(point(geo.gutter.left(), y), size(geo.gutter.size.width, px(1.))),
                     palette.border,
@@ -791,40 +794,74 @@ impl Element for GridElement {
     }
 }
 
+fn header_highlight<'a>(
+    mut ranges: impl Iterator<Item = &'a CellRange>,
+    full: impl Fn(&CellRange) -> bool,
+    palette: &Palette,
+) -> Option<Hsla> {
+    let first = ranges.next()?;
+    Some(if full(first) || ranges.any(full) { palette.header_selected } else { palette.header_highlight })
+}
+
+fn paint_clipped_fill(bounds: Bounds<Pixels>, clip: Bounds<Pixels>, color: Hsla, window: &mut Window) {
+    let visible = bounds.intersect(&clip);
+    if visible.size.width > px(0.) && visible.size.height > px(0.) {
+        window.paint_quad(fill(visible, color));
+    }
+}
+
+// Clip the original edges separately so a partially visible cell or drag ghost
+// keeps its real perimeter, including when the selection extends far offscreen.
+fn paint_grid_outline(bounds: Bounds<Pixels>, clip: Bounds<Pixels>, width: Pixels, color: Hsla, window: &mut Window) {
+    let horizontal = size(bounds.size.width, width.min(bounds.size.height / 2.));
+    let vertical = size(width.min(bounds.size.width / 2.), bounds.size.height - horizontal.height * 2.);
+    let edges = [
+        Bounds::new(bounds.origin, horizontal),
+        Bounds::new(point(bounds.left(), bounds.bottom() - horizontal.height), horizontal),
+        Bounds::new(point(bounds.left(), bounds.top() + horizontal.height), vertical),
+        Bounds::new(point(bounds.right() - vertical.width, bounds.top() + horizontal.height), vertical),
+    ];
+    for edge in edges {
+        paint_clipped_fill(edge, clip, color, window);
+    }
+}
+
+fn drag_marker_start(edge: Pixels, low: Pixels, high: Pixels, width: Pixels) -> Option<Pixels> {
+    (low <= edge && edge <= high && width <= high - low).then(|| (edge - width / 2.).clamp(low, high - width))
+}
+
 fn paint_move_feedback(geo: &Geometry, drag: Option<Drag>, range: CellRange, palette: &Palette, window: &mut Window) {
     let line = px(3.);
     match drag {
         Some(Drag::MoveCols { offset, pos, target: Some(target), .. }) => {
             let area = Bounds::from_corners(point(geo.body.left(), geo.header.top()), geo.body.bottom_right());
-            window.with_content_mask(Some(ContentMask { bounds: area }), |window| {
-                let width = geo.col_left(range.end.col + 1) - geo.col_left(range.start.col);
-                let ghost = Bounds::new(point(px(pos - offset), area.top()), size(width, area.size.height));
-                window.paint_quad(fill(ghost, palette.drag_ghost));
-                window.paint_quad(outline(ghost, palette.selection_border, BorderStyle::Solid));
-                if target < range.start.col || target > range.end.col + 1 {
-                    let x = geo.col_left(target) - line / 2.;
-                    window.paint_quad(fill(
-                        Bounds::new(point(x, area.top()), size(line, area.size.height)),
-                        palette.active_cell,
-                    ));
-                }
-            });
+            let width = geo.col_left(range.end.col + 1) - geo.col_left(range.start.col);
+            let ghost = Bounds::new(point(px(pos - offset), area.top()), size(width, area.size.height));
+            paint_clipped_fill(ghost, area, palette.drag_ghost, window);
+            paint_grid_outline(ghost, area, px(1.), palette.selection_border, window);
+            if (target < range.start.col || target > range.end.col + 1)
+                && let Some(x) = drag_marker_start(geo.col_left(target), area.left(), area.right(), line)
+            {
+                window.paint_quad(fill(
+                    Bounds::new(point(x, area.top()), size(line, area.size.height)),
+                    palette.active_cell,
+                ));
+            }
         }
         Some(Drag::MoveRows { offset, pos, target: Some(target), .. }) => {
             let area = Bounds::from_corners(point(geo.gutter.left(), geo.body.top()), geo.body.bottom_right());
-            window.with_content_mask(Some(ContentMask { bounds: area }), |window| {
-                let height = geo.row_top(range.end.row + 1) - geo.row_top(range.start.row);
-                let ghost = Bounds::new(point(area.left(), px(pos - offset)), size(area.size.width, height));
-                window.paint_quad(fill(ghost, palette.drag_ghost));
-                window.paint_quad(outline(ghost, palette.selection_border, BorderStyle::Solid));
-                if target < range.start.row || target > range.end.row + 1 {
-                    let y = geo.row_top(target) - line / 2.;
-                    window.paint_quad(fill(
-                        Bounds::new(point(area.left(), y), size(area.size.width, line)),
-                        palette.active_cell,
-                    ));
-                }
-            });
+            let height = geo.row_top(range.end.row + 1) - geo.row_top(range.start.row);
+            let ghost = Bounds::new(point(area.left(), px(pos - offset)), size(area.size.width, height));
+            paint_clipped_fill(ghost, area, palette.drag_ghost, window);
+            paint_grid_outline(ghost, area, px(1.), palette.selection_border, window);
+            if (target < range.start.row || target > range.end.row + 1)
+                && let Some(y) = drag_marker_start(geo.row_top(target), area.top(), area.bottom(), line)
+            {
+                window.paint_quad(fill(
+                    Bounds::new(point(area.left(), y), size(area.size.width, line)),
+                    palette.active_cell,
+                ));
+            }
         }
         _ => {}
     }
@@ -845,15 +882,22 @@ impl GridElement {
                 }
                 let Some(hit) = geo.hit(ev.position) else { return };
                 let extend = ev.modifiers.shift;
-                let double = ev.click_count >= 2;
+                let toggle = ev.modifiers.control && !extend;
+                let double = ev.click_count >= 2 && !toggle && !extend;
                 editor.update(cx, |ed, cx| {
                     match hit {
                         Hit::Cell(pos) => {
-                            ed.select_cell(pos, extend, window, cx);
-                            ed.drag = Some(Drag::Cells);
-                            if double {
+                            if toggle {
+                                ed.finish_editing(window, cx);
+                                ed.toggle_selection(pos, ContextTarget::Cells, cx);
                                 ed.drag = None;
-                                ed.edit_active(window, cx);
+                            } else {
+                                ed.select_cell(pos, extend, window, cx);
+                                ed.drag = Some(Drag::Cells);
+                                if double {
+                                    ed.drag = None;
+                                    ed.edit_active(window, cx);
+                                }
                             }
                         }
                         Hit::Empty => {
@@ -875,13 +919,25 @@ impl GridElement {
                             }
                         }
                         Hit::ColHeader(c) => {
-                            if double && ed.document().has_header() {
+                            if toggle && geo.rows > 0 {
+                                ed.finish_editing(window, cx);
+                                ed.toggle_selection(
+                                    CellPos::new(ed.selection.active().row, c),
+                                    ContextTarget::Cols,
+                                    cx,
+                                );
+                                ed.drag = None;
+                            } else if double && ed.document().has_header() {
                                 ed.drag = None;
                                 ed.start_header_edit(c, window, cx);
                             } else {
                                 ed.finish_editing(window, cx);
                                 let range = ed.selection.range();
-                                if !extend && ed.full_cols_selected() && range.cols().contains(&c) {
+                                if !extend
+                                    && !ed.has_multiple_ranges()
+                                    && ed.full_cols_selected()
+                                    && range.cols().contains(&c)
+                                {
                                     let x = f32::from(ev.position.x);
                                     let offset = x - f32::from(geo.col_left(range.start.col));
                                     ed.drag = Some(Drag::MoveCols { grab: c, start: x, offset, pos: x, target: None });
@@ -894,7 +950,18 @@ impl GridElement {
                         Hit::RowHeader(r) => {
                             ed.finish_editing(window, cx);
                             let range = ed.selection.range();
-                            if !extend && ed.full_rows_selected() && range.rows().contains(&r) {
+                            if toggle && geo.cols > 0 {
+                                ed.toggle_selection(
+                                    CellPos::new(r, ed.selection.active().col),
+                                    ContextTarget::Rows,
+                                    cx,
+                                );
+                                ed.drag = None;
+                            } else if !extend
+                                && !ed.has_multiple_ranges()
+                                && ed.full_rows_selected()
+                                && range.rows().contains(&r)
+                            {
                                 let y = f32::from(ev.position.y);
                                 let offset = y - f32::from(geo.row_top(range.start.row));
                                 ed.drag = Some(Drag::MoveRows { grab: r, start: y, offset, pos: y, target: None });
@@ -905,7 +972,7 @@ impl GridElement {
                         }
                         Hit::Corner => {
                             ed.finish_editing(window, cx);
-                            ed.selection.select_all(ed.document().bounds());
+                            ed.select_all_cells();
                             cx.notify();
                         }
                         Hit::VScrollbar => {
@@ -950,28 +1017,33 @@ impl GridElement {
                 let Some(hit) = geo.hit(ev.position) else { return };
                 let target = editor.update(cx, |ed, cx| {
                     ed.finish_editing(window, cx);
-                    let range = ed.selection.range();
                     let target = match hit {
                         Hit::Cell(pos) => {
-                            if !range.contains(pos) {
+                            if !ed.selection_ranges().any(|range| range.contains(pos)) {
                                 ed.select_cell(pos, false, window, cx);
                             }
                             Some(ContextTarget::Cells)
                         }
                         Hit::ColHeader(c) | Hit::ColResize(c) => {
-                            if !(ed.full_cols_selected() && range.cols().contains(&c)) {
+                            if !ed
+                                .selection_ranges()
+                                .any(|range| range.row_count() == geo.rows && range.cols().contains(&c))
+                            {
                                 ed.select_cols_to(c, false, cx);
                             }
                             Some(ContextTarget::Cols)
                         }
                         Hit::RowHeader(r) => {
-                            if !(ed.full_rows_selected() && range.rows().contains(&r)) {
+                            if !ed
+                                .selection_ranges()
+                                .any(|range| range.col_count() == geo.cols && range.rows().contains(&r))
+                            {
                                 ed.select_rows_to(r, false, cx);
                             }
                             Some(ContextTarget::Rows)
                         }
                         Hit::Corner => {
-                            ed.selection.select_all(ed.document().bounds());
+                            ed.select_all_cells();
                             cx.notify();
                             Some(ContextTarget::Cells)
                         }
@@ -1129,7 +1201,7 @@ mod tests {
     use fastcsv_core::CellPos;
     use gpui_kit::{Bounds, point, px, size};
 
-    use super::{Geometry, Hit, Metrics, Scale, column_letter, display_text};
+    use super::{Geometry, Hit, Metrics, Scale, column_letter, display_text, drag_marker_start, is_web_url};
 
     #[test]
     fn letters() {
@@ -1143,6 +1215,25 @@ mod tests {
     #[test]
     fn display() {
         assert_eq!(display_text("a\r\nb\tc").as_ref(), "a↵b→c");
+    }
+
+    #[test]
+    fn highlights_only_complete_web_urls() {
+        for value in ["https://example.com/path?q=1", " HTTP://localhost:8000 ", "https://例.jp/"] {
+            assert!(is_web_url(value), "{value}");
+        }
+        for value in ["See https://example.com", "https://", "https://example.com more", "file:///tmp/data.csv"] {
+            assert!(!is_web_url(value), "{value}");
+        }
+    }
+
+    #[test]
+    fn drag_marker_keeps_its_full_width_at_viewport_edges() {
+        let start = |edge| drag_marker_start(px(edge), px(20.), px(80.), px(3.));
+        assert_eq!(start(20.), Some(px(20.)));
+        assert_eq!(start(40.), Some(px(38.5)));
+        assert_eq!(start(80.), Some(px(77.)));
+        assert_eq!(start(81.), None);
     }
 
     fn geometry() -> Geometry {

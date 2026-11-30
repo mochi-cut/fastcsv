@@ -16,7 +16,7 @@ pub const REPLACE_QUERY: &str = "ReplaceQuery";
 pub const GOTO_LINE: &str = "GoToLine";
 pub const NAME_BOX: &str = "NameBox";
 
-actions!(workspace, [Open, Save, SaveAs, CloseTab, NextTab, PrevTab, ClearRecent]);
+actions!(workspace, [NewFile, NewWindow, Open, Save, SaveAs, CloseTab, NextTab, PrevTab, ClearRecent, Exit]);
 
 /// Opens an entry from File > Open Recent; menu-only, so it is not loadable from keymap JSON.
 #[derive(Clone, Debug, PartialEq, Action)]
@@ -113,10 +113,13 @@ pub fn bind_keys(cx: &mut App) {
     let goto_input = Some("GoToLine > Input");
     let name_box_input = Some("NameBox > Input");
     cx.bind_keys([
+        KeyBinding::new("ctrl-n", NewFile, ws),
+        KeyBinding::new("ctrl-shift-n", NewWindow, ws),
         KeyBinding::new("ctrl-o", Open, ws),
         KeyBinding::new("ctrl-s", Save, ws),
         KeyBinding::new("ctrl-shift-s", SaveAs, ws),
         KeyBinding::new("ctrl-w", CloseTab, ws),
+        KeyBinding::new("alt-f4", Exit, ws),
         KeyBinding::new("ctrl-tab", NextTab, ws),
         KeyBinding::new("ctrl-shift-tab", PrevTab, ws),
         // On Windows, shifted symbols arrive as the shifted char (US Ctrl+Shift+= and JIS Ctrl+Shift+; -> "ctrl-+"; JIS Ctrl+Shift+- -> "ctrl-=").

@@ -3,6 +3,7 @@
   "colors": {
     "background": "#1d2124",
     "foreground": "#d2d8de",
+    "link": "#85bbf4",
     "border": "#333940",
     "muted.background": "#262b30",
     "muted.foreground": "#98a1ab",

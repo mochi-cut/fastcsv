@@ -1,14 +1,18 @@
 use std::{
     cell::RefCell,
     path::{Path, PathBuf},
+    process::Command,
     rc::Rc,
     sync::Arc,
 };
 
-use fastcsv_core::Document;
+use fastcsv_core::{Dialect, Document};
 use gpui_kit::{
     assets::IconName,
-    component::{Icon, TitleBar},
+    component::{
+        Icon, TitleBar,
+        menu::{ContextMenuExt as _, PopupMenuItem},
+    },
     prelude::FluentBuilder as _,
     *,
 };
@@ -19,7 +23,7 @@ use crate::{
     file_state::{FileStates, FileView},
     find::FindState,
     i18n::{self, Language},
-    menu_bar::MenuBar,
+    menu_bar::{DocumentMenuState, MenuBar},
     menus,
     palette::{self, Palette},
     recent::{self, RecentFiles},
@@ -149,7 +153,10 @@ impl Workspace {
             let ws = cx.entity().downgrade();
             move |window, cx| match ws.upgrade() {
                 Some(ws) => {
-                    let tabs = ws.read(cx).tabs.clone();
+                    let tabs = ws.update(cx, |this, cx| {
+                        this.finish_active_edit(window, cx);
+                        this.tabs.clone()
+                    });
                     Self::confirm_quit(&tabs, window, cx)
                 }
                 None => true,
@@ -164,6 +171,19 @@ impl Workspace {
         }
         window.activate_window();
         cx.activate(true);
+    }
+
+    fn finish_active_edit(&self, window: &mut Window, cx: &mut App) {
+        if let Some(editor) = self.active_editor() {
+            editor.update(cx, |ed, cx| ed.finish_editing(window, cx));
+        }
+    }
+
+    fn exit(&mut self, _: &Exit, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_active_edit(window, cx);
+        if Self::confirm_quit(&self.tabs, window, cx) {
+            cx.quit();
+        }
     }
 
     /// Returns `true` if safe to quit immediately; otherwise prompts asynchronously and returns `false`.
@@ -411,6 +431,30 @@ impl Workspace {
         .detach();
     }
 
+    fn new_file(&mut self, _: &NewFile, window: &mut Window, cx: &mut Context<Self>) {
+        // An empty quoted field gives the new file an editable first cell without a header.
+        let doc = Document::from_bytes(b"\"\"".to_vec(), Some(Dialect::default()));
+        let editor = self.new_editor(doc, None, None, cx);
+        self.tabs.push(editor);
+        self.message = None;
+        self.activate(self.tabs.len() - 1, window, cx);
+    }
+
+    fn new_window(&mut self, _: &NewWindow, _: &mut Window, cx: &mut Context<Self>) {
+        // A plain invocation opens a separate window and leaves file-open forwarding with the primary instance.
+        match std::env::current_exe().and_then(|exe| Command::new(exe).spawn()) {
+            Ok(mut child) => {
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+            }
+            Err(error) => {
+                self.message = Some(tr!("msg.new_window_failed", error = error.to_string()).into());
+                cx.notify();
+            }
+        }
+    }
+
     fn save(&mut self, _: &Save, window: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = self.active_editor().cloned() else { return };
         if editor.read(cx).path().is_none() {
@@ -517,34 +561,53 @@ impl Workspace {
 
     fn close_index(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = self.tabs.get(index).cloned() else { return };
+        editor.update(cx, |ed, cx| ed.finish_editing(window, cx));
         if !editor.read(cx).is_dirty() {
-            self.remove_tab(index, window, cx);
+            self.remove_tabs(&[editor], window, cx);
             return;
         }
-        let title = editor.read(cx).title();
+        let message = tr!("prompt.close_tab", title = editor.read(cx).title());
+        self.confirm_close_tabs(vec![editor], &message, window, cx);
+    }
+
+    fn close_all_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_active_edit(window, cx);
+        let tabs = self.tabs.clone();
+        if !tabs.iter().any(|tab| tab.read(cx).is_dirty()) {
+            self.remove_tabs(&tabs, window, cx);
+            return;
+        }
+        self.confirm_close_tabs(tabs, &tr!("prompt.close_all_tabs"), window, cx);
+    }
+
+    fn confirm_close_tabs(
+        &self,
+        tabs: Vec<Entity<CsvEditor>>,
+        message: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let answer = window.prompt(
             PromptLevel::Warning,
-            &tr!("prompt.close_tab", title = title),
+            message,
             Some(&tr!("prompt.close_tab_detail")),
             &[PromptButton::new(tr!("prompt.close_confirm")), PromptButton::cancel(tr!("prompt.cancel"))],
             cx,
         );
         cx.spawn_in(window, async move |this, cx| {
             if answer.await == Ok(0) {
-                let _ = this.update_in(cx, |this, window, cx| {
-                    if let Some(i) = this.tabs.iter().position(|t| *t == editor) {
-                        this.remove_tab(i, window, cx);
-                    }
-                });
+                let _ = this.update_in(cx, |this, window, cx| this.remove_tabs(&tabs, window, cx));
             }
         })
         .detach();
     }
 
-    fn remove_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let removed = self.tabs.remove(index);
-        removed.update(cx, |ed, cx| ed.set_search_highlights(Arc::default(), cx));
-        Self::remember_views(std::slice::from_ref(&removed), cx);
+    fn remove_tabs(&mut self, tabs: &[Entity<CsvEditor>], window: &mut Window, cx: &mut Context<Self>) {
+        Self::remember_views(tabs, cx);
+        let removed_before_active = self.tabs.iter().take(self.active).filter(|tab| tabs.contains(tab)).count();
+        self.tabs.retain(|tab| !tabs.contains(tab));
+        self.active -= removed_before_active;
+        self.tab_drag = None;
         if self.tabs.is_empty() {
             self.active = 0;
             self.close_bar(window, cx);
@@ -552,8 +615,7 @@ impl Workspace {
             self.persist_session(cx);
             cx.notify();
         } else {
-            let next = if self.active > index { self.active - 1 } else { self.active };
-            self.activate(next, window, cx);
+            self.activate(self.active, window, cx);
         }
     }
 
@@ -644,6 +706,7 @@ impl Workspace {
         self.tab_bounds.borrow_mut().resize(self.tabs.len(), Bounds::default());
         let carried = self.tab_drag.filter(|d| d.moving);
         let drag_overlay = carried.and_then(|drag| self.render_tab_drag(drag, &palette, cx));
+        let workspace = cx.entity().downgrade();
         div()
             .id("tabs")
             .flex()
@@ -659,7 +722,7 @@ impl Workspace {
                 let group = SharedString::from(format!("tab-{i}"));
                 let layer = || div().absolute().inset_0().flex().items_center().justify_center();
                 let close_icon = layer().child(Icon::new(IconName::Close).size(px(14.)));
-                let dot = layer().child(unsaved_dot());
+                let dot = layer().text_color(palette.tab_active_foreground).child(unsaved_dot());
                 let close = div()
                     .id(("close", i))
                     .relative()
@@ -684,7 +747,7 @@ impl Workspace {
                             .when(dirty, |d| d.child(dot.group_hover(group.clone(), |s| s.invisible()))),
                     });
                 div()
-                    .id(("tab", i))
+                    .id(ElementId::View(tab.entity_id()))
                     .group(group)
                     .flex()
                     .items_center()
@@ -734,6 +797,42 @@ impl Workspace {
                     })
                     .child(title)
                     .child(close)
+                    .context_menu({
+                        let workspace = workspace.clone();
+                        let tab = tab.clone();
+                        move |menu, _, cx| {
+                            let path = tab.read(cx).path().map(|path| std::path::absolute(&path).unwrap_or(path));
+                            let close_tab = {
+                                let workspace = workspace.clone();
+                                let tab = tab.clone();
+                                PopupMenuItem::new(tr!("context.tab.close")).on_click(move |_, window, cx| {
+                                    if let Some(workspace) = workspace.upgrade() {
+                                        workspace.update(cx, |this, cx| {
+                                            if let Some(index) = this.tabs.iter().position(|t| t == &tab) {
+                                                this.close_index(index, window, cx);
+                                            }
+                                        });
+                                    }
+                                })
+                            };
+                            let close_all = {
+                                let workspace = workspace.clone();
+                                PopupMenuItem::new(tr!("context.tab.close_all")).on_click(move |_, window, cx| {
+                                    if let Some(workspace) = workspace.upgrade() {
+                                        workspace.update(cx, |this, cx| this.close_all_tabs(window, cx));
+                                    }
+                                })
+                            };
+                            let copy_path = PopupMenuItem::new(tr!("context.tab.copy_path"))
+                                .disabled(path.is_none())
+                                .on_click(move |_, _, cx| {
+                                    if let Some(path) = &path {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
+                                    }
+                                });
+                            menu.item(close_tab).item(close_all).separator().item(copy_path)
+                        }
+                    })
             }))
             .child(div().flex_1().min_w(px(8.)).h_full().border_b_1().border_color(palette.border))
             // Follow the pointer anywhere in the window while a tab is held, so drifting off the bar
@@ -984,26 +1083,32 @@ impl Render for Workspace {
         let title_bar = matches!(window.window_decorations(), Decorations::Client { .. })
             .then(|| self.render_title_bar(&title, &palette));
         let tabs = (!self.tabs.is_empty()).then(|| self.render_tabs(&palette, cx));
-        let (has_header, fallback_focus) = match self.active_editor() {
+        let (menu_state, fallback_focus) = match self.active_editor() {
             Some(ed) => {
                 let ed = ed.read(cx);
-                (ed.document().has_header(), ed.focus_handle(cx))
+                let (multiple_rows, multiple_columns) = ed.multiple_axes_selected();
+                let state =
+                    DocumentMenuState { has_header: ed.document().has_header(), multiple_rows, multiple_columns };
+                (state, ed.focus_handle(cx))
             }
-            None => (false, self.empty_focus.clone()),
+            None => (DocumentMenuState::default(), self.empty_focus.clone()),
         };
-        self.menu_bar.update(cx, |bar, _| bar.sync_state(has_header, fallback_focus));
+        self.menu_bar.update(cx, |bar, _| bar.sync_state(menu_state, fallback_focus));
         let menu_bar = self.render_menu_bar(&palette);
         let status = self.render_status(&palette, cx);
 
         let root = div()
             .key_context(WORKSPACE)
             .track_focus(&self.focus_handle)
+            .on_action(cx.listener(Self::new_file))
+            .on_action(cx.listener(Self::new_window))
             .on_action(cx.listener(Self::open))
             .on_action(cx.listener(Self::open_recent))
             .on_action(cx.listener(Self::clear_recent))
             .on_action(cx.listener(Self::save))
             .on_action(cx.listener(Self::save_as))
             .on_action(cx.listener(Self::close_tab))
+            .on_action(cx.listener(Self::exit))
             .on_action(cx.listener(|this, _: &NextTab, window, cx| this.cycle_tab(1, window, cx)))
             .on_action(cx.listener(|this, _: &PrevTab, window, cx| this.cycle_tab(-1, window, cx)))
             .on_action(

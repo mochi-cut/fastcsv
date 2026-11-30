@@ -5,6 +5,12 @@ _version: 2
 menu.file:
   en: "File"
   ja: "ファイル"
+menu.file.new_file:
+  en: "New File"
+  ja: "新しいファイル"
+menu.file.new_window:
+  en: "New Window"
+  ja: "新しいウィンドウ"
 menu.file.open:
   en: "Open…"
   ja: "開く…"
@@ -23,9 +29,18 @@ menu.file.save:
 menu.file.save_as:
   en: "Save As…"
   ja: "名前を付けて保存…"
-menu.file.close_tab:
+menu.file.exit:
+  en: "Exit"
+  ja: "終了"
+context.tab.close:
   en: "Close Tab"
   ja: "タブを閉じる"
+context.tab.close_all:
+  en: "Close All Tabs"
+  ja: "すべてのタブを閉じる"
+context.tab.copy_path:
+  en: "Copy Path"
+  ja: "パスをコピー"
 menu.edit:
   en: "Edit"
   ja: "編集"
@@ -77,6 +92,9 @@ menu.table.insert_row_above:
 menu.table.insert_row_below:
   en: "Insert Row Below"
   ja: "下に行を挿入"
+menu.table.delete_row:
+  en: "Delete Row"
+  ja: "行を削除"
 menu.table.delete_rows:
   en: "Delete Rows"
   ja: "行を削除"
@@ -92,6 +110,9 @@ menu.table.insert_column_left:
 menu.table.insert_column_right:
   en: "Insert Column Right"
   ja: "右に列を挿入"
+menu.table.delete_column:
+  en: "Delete Column"
+  ja: "列を削除"
 menu.table.delete_columns:
   en: "Delete Columns"
   ja: "列を削除"
@@ -104,7 +125,7 @@ menu.table.move_columns_right:
 menu.table.rename_column:
   en: "Rename Column…"
   ja: "列名を変更…"
-menu.table.autofit:
+menu.view.autofit:
   en: "Auto-fit Column Width"
   ja: "列幅を自動調整"
 menu.view:
@@ -211,6 +232,12 @@ msg.opening:
 msg.open_failed:
   en: "Could not open: %{error}"
   ja: "開けませんでした: %{error}"
+msg.new_window_failed:
+  en: "Could not open a new window: %{error}"
+  ja: "新しいウィンドウを開けませんでした: %{error}"
+msg.contiguous_selection_required:
+  en: "Select one continuous range for this action."
+  ja: "この操作には連続した範囲を選択してください。"
 msg.save_failed:
   en: "Could not save: %{error}"
   ja: "保存できませんでした: %{error}"
@@ -401,6 +428,9 @@ prompt.close_tab:
 prompt.close_tab_detail:
   en: "Your changes will be lost."
   ja: "閉じると変更は失われます。"
+prompt.close_all_tabs:
+  en: "Some tabs have unsaved changes. Close all tabs?"
+  ja: "未保存の変更があるタブがあります。すべてのタブを閉じますか？"
 prompt.close_confirm:
   en: "Close Without Saving"
   ja: "保存せずに閉じる"

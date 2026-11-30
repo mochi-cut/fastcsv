@@ -7,6 +7,14 @@ use crate::{
     settings::{Settings, ThemeChoice},
 };
 
+pub fn delete_rows_label(multiple: bool) -> String {
+    if multiple { tr!("menu.table.delete_rows") } else { tr!("menu.table.delete_row") }
+}
+
+pub fn delete_columns_label(multiple: bool) -> String {
+    if multiple { tr!("menu.table.delete_columns") } else { tr!("menu.table.delete_column") }
+}
+
 fn recent_menu(cx: &App) -> Menu {
     let paths = RecentFiles::get(cx).paths();
     let items = if paths.is_empty() {
@@ -27,12 +35,15 @@ pub fn app_menus(cx: &App) -> Vec<Menu> {
     let language = settings.language;
     vec![
         Menu::new(tr!("menu.file")).items([
+            MenuItem::action(tr!("menu.file.new_file"), NewFile),
+            MenuItem::action(tr!("menu.file.new_window"), NewWindow),
+            MenuItem::separator(),
             MenuItem::action(tr!("menu.file.open"), Open),
             MenuItem::submenu(recent_menu(cx)),
             MenuItem::action(tr!("menu.file.save"), Save),
             MenuItem::action(tr!("menu.file.save_as"), SaveAs),
             MenuItem::separator(),
-            MenuItem::action(tr!("menu.file.close_tab"), CloseTab),
+            MenuItem::action(tr!("menu.file.exit"), Exit),
         ]),
         Menu::new(tr!("menu.edit")).items([
             MenuItem::action(tr!("menu.edit.undo"), Undo),
@@ -56,22 +67,21 @@ pub fn app_menus(cx: &App) -> Vec<Menu> {
         Menu::new(tr!("menu.table")).items([
             MenuItem::action(tr!("menu.table.insert_row_above"), InsertRowAbove),
             MenuItem::action(tr!("menu.table.insert_row_below"), InsertRowBelow),
-            MenuItem::action(tr!("menu.table.delete_rows"), DeleteRows),
+            MenuItem::action(tr!("menu.table.delete_row"), DeleteRows),
             MenuItem::action(tr!("menu.table.move_rows_up"), MoveRowsUp),
             MenuItem::action(tr!("menu.table.move_rows_down"), MoveRowsDown),
             MenuItem::separator(),
             MenuItem::action(tr!("menu.table.insert_column_left"), InsertColumnLeft),
             MenuItem::action(tr!("menu.table.insert_column_right"), InsertColumnRight),
-            MenuItem::action(tr!("menu.table.delete_columns"), DeleteColumns),
+            MenuItem::action(tr!("menu.table.delete_column"), DeleteColumns),
             MenuItem::action(tr!("menu.table.move_columns_left"), MoveColumnsLeft),
             MenuItem::action(tr!("menu.table.move_columns_right"), MoveColumnsRight),
-            MenuItem::action(tr!("menu.table.rename_column"), RenameColumn),
-            MenuItem::action(tr!("menu.table.autofit"), AutoFitColumns),
         ]),
         Menu::new(tr!("menu.view")).items([
             MenuItem::action(tr!("menu.view.zoom_in"), ZoomIn),
             MenuItem::action(tr!("menu.view.zoom_out"), ZoomOut),
             MenuItem::action(tr!("menu.view.zoom_reset"), ResetZoom),
+            MenuItem::action(tr!("menu.view.autofit"), AutoFitColumns),
             MenuItem::separator(),
             MenuItem::submenu(Menu::new(tr!("menu.view.theme")).items([
                 MenuItem::action(tr!("menu.view.theme.system"), ThemeSystem).checked(theme == ThemeChoice::System),

@@ -22,7 +22,7 @@ use gpui_kit::{
     px, relative,
 };
 
-use crate::actions::{self, Open, ToggleHeader, Undo};
+use crate::actions::{self, DeleteColumns, DeleteRows, Open, ToggleHeader, Undo};
 
 /// Reuses the Escape / Left / Right bindings registered by `gpui_component::menu::app_menu_bar::init`.
 const CONTEXT: &str = "AppMenuBar";
@@ -40,11 +40,17 @@ pub struct MenuBar {
     /// Active content focus (active editor's grid, or empty placeholder) used when `window.focused`
     /// is absent, outside `CsvEditor`, or an ephemeral edit input that unmounts on blur.
     fallback_focus: Option<FocusHandle>,
-    /// Whether the active document treats its first row as a header (drives the Table menu checkmark).
-    has_header: bool,
+    document_menu: DocumentMenuState,
     /// Focus handle of the open dropdown, used to tell whether the menu still holds focus when it closes.
     popup_focus: Option<FocusHandle>,
     scroll_handle: ScrollHandle,
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct DocumentMenuState {
+    pub has_header: bool,
+    pub multiple_rows: bool,
+    pub multiple_columns: bool,
 }
 
 impl MenuBar {
@@ -55,7 +61,7 @@ impl MenuBar {
                 selected_index: None,
                 action_context: None,
                 fallback_focus: None,
-                has_header: false,
+                document_menu: DocumentMenuState::default(),
                 popup_focus: None,
                 scroll_handle: ScrollHandle::new(),
             };
@@ -64,9 +70,8 @@ impl MenuBar {
         })
     }
 
-    /// Synchronizes active-tab state used for the Header Row checkmark and action-dispatch fallback.
-    pub fn sync_state(&mut self, has_header: bool, fallback_focus: FocusHandle) {
-        self.has_header = has_header;
+    pub fn sync_state(&mut self, document_menu: DocumentMenuState, fallback_focus: FocusHandle) {
+        self.document_menu = document_menu;
         self.fallback_focus = Some(fallback_focus);
     }
 
@@ -199,12 +204,12 @@ impl MenuEntry {
         let popup_menu = match self.popup_menu.as_ref() {
             None => {
                 let items = self.menu.items.clone();
-                let (action_context, has_header) = {
+                let (action_context, document_menu) = {
                     let bar = self.menu_bar.read(cx);
-                    (bar.action_context.clone(), bar.has_header)
+                    (bar.action_context.clone(), bar.document_menu)
                 };
                 let popup_menu = PopupMenu::build(window, cx, move |menu, window, cx| {
-                    populate_menu_items(menu, items, action_context, has_header, window, cx)
+                    populate_menu_items(menu, items, action_context, document_menu, window, cx)
                 });
                 self._subscription = Some(cx.subscribe_in(&popup_menu, window, Self::handle_dismiss));
                 self.popup_menu = Some(popup_menu.clone());
@@ -323,7 +328,7 @@ fn populate_menu_items(
     mut menu: PopupMenu,
     items: Vec<OwnedMenuItem>,
     action_context: Option<FocusHandle>,
-    has_header: bool,
+    document_menu: DocumentMenuState,
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
@@ -336,8 +341,16 @@ fn populate_menu_items(
         match item {
             OwnedMenuItem::Action { name, action, checked, disabled, .. } => {
                 count += 1;
-                let is_header_toggle = action.as_any().is::<ToggleHeader>();
-                let checked = if is_header_toggle { has_header } else { checked };
+                let action_type = action.as_any();
+                let is_header_toggle = action_type.is::<ToggleHeader>();
+                let checked = if is_header_toggle { document_menu.has_header } else { checked };
+                let name = if action_type.is::<DeleteRows>() {
+                    crate::menus::delete_rows_label(document_menu.multiple_rows).into()
+                } else if action_type.is::<DeleteColumns>() {
+                    crate::menus::delete_columns_label(document_menu.multiple_columns).into()
+                } else {
+                    name
+                };
                 let shortcut = resolve_menu_shortcut(action.as_ref(), window);
                 let boxed = action.boxed_clone();
                 match shortcut {
@@ -388,7 +401,7 @@ fn populate_menu_items(
                 let sub_items = submenu.items.clone();
                 let sub_ctx = action_context.clone();
                 menu = menu.submenu(submenu.name, window, cx, move |sub, window, cx| {
-                    populate_menu_items(sub, sub_items.clone(), sub_ctx.clone(), has_header, window, cx)
+                    populate_menu_items(sub, sub_items.clone(), sub_ctx.clone(), document_menu, window, cx)
                 });
             }
             OwnedMenuItem::SystemMenu(_) => {}
