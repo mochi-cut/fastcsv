@@ -345,9 +345,9 @@ fn populate_menu_items(
                 let is_header_toggle = action_type.is::<ToggleHeader>();
                 let checked = if is_header_toggle { document_menu.has_header } else { checked };
                 let name = if action_type.is::<DeleteRows>() {
-                    crate::menus::delete_rows_label(document_menu.multiple_rows).into()
+                    crate::menus::delete_rows_label(document_menu.multiple_rows)
                 } else if action_type.is::<DeleteColumns>() {
-                    crate::menus::delete_columns_label(document_menu.multiple_columns).into()
+                    crate::menus::delete_columns_label(document_menu.multiple_columns)
                 } else {
                     name
                 };
