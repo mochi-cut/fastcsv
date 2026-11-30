@@ -122,12 +122,6 @@ menu.table.move_columns_left:
 menu.table.move_columns_right:
   en: "Move Columns Right"
   ja: "列を右へ移動"
-menu.table.rename_column:
-  en: "Rename Column…"
-  ja: "列名を変更…"
-menu.view.autofit:
-  en: "Auto-fit Column Width"
-  ja: "列幅を自動調整"
 menu.view:
   en: "View"
   ja: "表示"
@@ -167,14 +161,6 @@ menu.view.language:
 menu.view.language.system:
   en: "Match System"
   ja: "システムに合わせる"
-
-# Context menu (other items reuse menu.* keys)
-context.header_on:
-  en: "Treat First Row as Header"
-  ja: "1 行目をヘッダとして扱う"
-context.header_off:
-  en: "Treat First Row as Data"
-  ja: "1 行目をデータとして扱う"
 
 # Status bar
 status.loading:

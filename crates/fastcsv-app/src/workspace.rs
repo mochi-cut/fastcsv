@@ -9,7 +9,7 @@ use std::{
 use fastcsv_core::{Dialect, Document};
 use gpui_kit::{
     assets::IconName,
-    component::{Icon, TitleBar, menu::ContextMenuExt as _},
+    component::{Icon, TITLE_BAR_HEIGHT, TitleBar, menu::ContextMenuExt as _},
     prelude::FluentBuilder as _,
     *,
 };
@@ -679,11 +679,14 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Client-side title bar rendered only when the platform uses CSD (e.g. GNOME/Mutter on Wayland).
-    fn render_title_bar(&self, title: &str, palette: &Palette) -> impl IntoElement + use<> {
+    /// Self-drawn title bar (Windows, or Linux client-side decorations such as GNOME on Wayland) holding
+    /// the app icon and the menus; the rest of it drags the window.
+    fn render_title_bar(&self) -> impl IntoElement + use<> {
         let tabs = self.tabs.clone();
-        let title = title.to_string();
         TitleBar::new()
+            // Keep the height odd: below the 1px bottom border the content height is then even, so the
+            // menus and window control icons center on whole pixels instead of rounding apart.
+            .h(TITLE_BAR_HEIGHT + px(3.))
             .on_close_window(move |_, window, cx| {
                 if Self::confirm_quit(&tabs, window, cx) {
                     window.remove_window();
@@ -692,11 +695,13 @@ impl Workspace {
             .child(
                 div()
                     .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
                     .items_center()
                     .gap_2()
-                    .overflow_hidden()
                     .child(img(crate::APP_ICON_ASSET).size(px(16.)).flex_none())
-                    .child(div().truncate().text_xs().text_color(palette.foreground).child(title)),
+                    .child(div().min_w_0().h(px(30.)).child(self.menu_bar.clone())),
             )
     }
 
@@ -1095,8 +1100,10 @@ impl Render for Workspace {
             None => crate::cli::APP_NAME.to_string(),
         };
         window.set_window_title(&title);
-        let title_bar = matches!(window.window_decorations(), Decorations::Client { .. })
-            .then(|| self.render_title_bar(&title, &palette));
+        // A self-drawn title bar (always on Windows, or Linux client-side decorations) holds the menus;
+        // under a system title bar they get a row of their own.
+        let own_title_bar =
+            cfg!(target_os = "windows") || matches!(window.window_decorations(), Decorations::Client { .. });
         let tabs = (!self.tabs.is_empty()).then(|| self.render_tabs(&palette, cx));
         let (menu_state, fallback_focus) = match self.active_editor() {
             Some(ed) => {
@@ -1109,7 +1116,11 @@ impl Render for Workspace {
             None => (DocumentMenuState::default(), self.empty_focus.clone()),
         };
         self.menu_bar.update(cx, |bar, _| bar.sync_state(menu_state, fallback_focus));
-        let menu_bar = self.render_menu_bar(&palette);
+        let top_bar = if own_title_bar {
+            self.render_title_bar().into_any_element()
+        } else {
+            self.render_menu_bar(&palette).into_any_element()
+        };
         let status = self.render_status(&palette, cx);
 
         let root = div()
@@ -1157,8 +1168,7 @@ impl Render for Workspace {
             .bg(palette.background)
             .text_color(palette.foreground)
             .text_size(px(13.))
-            .children(title_bar)
-            .child(menu_bar)
+            .child(top_bar)
             .children(tabs)
             .child(div().flex_1().min_h_0().child(content))
             .children(crate::find::render_bar(self, &palette, cx))

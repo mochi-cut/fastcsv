@@ -44,7 +44,6 @@ pub struct Palette {
     pub link_foreground: Hsla,
     pub search_match: Hsla,
     pub search_current: Hsla,
-    pub drag_ghost: Hsla,
     pub scrollbar_thumb: Hsla,
     pub scrollbar_thumb_hover: Hsla,
     pub menu_bar: Hsla,
@@ -93,7 +92,6 @@ impl Palette {
             link_foreground: t.link,
             search_match: t.yellow.opacity(pick(0.30, 0.22)),
             search_current: t.yellow.opacity(pick(0.55, 0.42)),
-            drag_ghost: cell_accent.opacity(pick(0.12, 0.18)),
             scrollbar_thumb: t.scrollbar_thumb,
             // The light theme's hover thumb only differs in alpha, so darken it to make hover visible.
             scrollbar_thumb_hover: if dark {

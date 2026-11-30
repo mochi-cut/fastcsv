@@ -276,6 +276,9 @@ impl Render for MenuEntry {
         div()
             .id(self.ix)
             .relative()
+            // Inside the title bar's drag area, Windows decides caption vs. client from the hitboxes
+            // under the pointer before any event runs; occluding keeps menu clicks from moving the window.
+            .occlude()
             .child(
                 Button::new("menu")
                     .small()

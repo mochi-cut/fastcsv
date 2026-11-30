@@ -108,7 +108,7 @@ Not all shortcuts are viewable inside the app yet, so they are listed here.
 | Close tab | `Ctrl+W` |
 | Close all tabs | `Ctrl+Shift+W` |
 | Copy full path of active tab | `Alt+Shift+C` |
-| Exit | `Alt+F4` |
+| Exit | `Ctrl+Q` |
 | Next tab | `Ctrl+Tab` |
 | Previous tab | `Ctrl+Shift+Tab` |
 
@@ -155,11 +155,12 @@ Not all shortcuts are viewable inside the app yet, so they are listed here.
 
 | Action | Shortcut |
 | --- | --- |
-| Insert rows or columns (column left when columns selected, else row above) | `Ctrl+Alt+=` / `Ctrl+Alt++` / `Ctrl+Alt+;` |
-| Delete rows or columns (columns when columns selected, else rows) | `Ctrl+Alt+-` |
 | Insert row below | `Ctrl+Enter` |
 | Insert row above | `Ctrl+Shift+Enter` |
 | Delete rows | `Ctrl+Shift+K` |
+| Insert column right | `Ctrl+Alt+Enter` |
+| Insert column left | `Ctrl+Alt+Shift+Enter` |
+| Delete columns | `Ctrl+Alt+Shift+K` |
 | Move rows up / down | `Alt+Up` / `Alt+Down` |
 | Move columns left / right | `Alt+Left` / `Alt+Right` |
 

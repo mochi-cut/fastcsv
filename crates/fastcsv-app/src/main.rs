@@ -135,6 +135,13 @@ fn main() {
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_min_size: Some(size(px(640.), px(400.))),
+            // Windows hides the system caption so the workspace draws a title bar that also holds the menus.
+            #[cfg(target_os = "windows")]
+            titlebar: Some(TitlebarOptions {
+                title: Some(cli::APP_NAME.into()),
+                ..gpui_kit::component::TitleBar::title_bar_options()
+            }),
+            #[cfg(not(target_os = "windows"))]
             titlebar: Some(TitlebarOptions { title: Some(cli::APP_NAME.into()), ..Default::default() }),
             app_id: Some("fastcsv".into()),
             #[cfg(target_os = "linux")]

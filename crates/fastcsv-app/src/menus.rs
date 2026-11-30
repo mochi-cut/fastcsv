@@ -81,7 +81,6 @@ pub fn app_menus(cx: &App) -> Vec<Menu> {
             MenuItem::action(tr!("menu.view.zoom_in"), ZoomIn),
             MenuItem::action(tr!("menu.view.zoom_out"), ZoomOut),
             MenuItem::action(tr!("menu.view.zoom_reset"), ResetZoom),
-            MenuItem::action(tr!("menu.view.autofit"), AutoFitColumns),
             MenuItem::separator(),
             MenuItem::submenu(Menu::new(tr!("menu.view.theme")).items([
                 MenuItem::action(tr!("menu.view.theme.system"), ThemeSystem).checked(theme == ThemeChoice::System),
