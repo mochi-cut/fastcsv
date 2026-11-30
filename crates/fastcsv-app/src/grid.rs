@@ -424,6 +424,24 @@ fn explicit_line_count(value: &str) -> usize {
     wrap_text(value).split('\n').count()
 }
 
+/// Lines `value` takes when laid out like a cell: its own line breaks and, with a `wrap_width`, wrapping
+/// at that width too; capped at `MAX_WRAP_LINES` like a row.
+pub(crate) fn cell_line_count(
+    value: &str,
+    wrap_width: Option<Pixels>,
+    font_size: Pixels,
+    font: &Font,
+    window: &mut Window,
+) -> usize {
+    let lines = match wrap_width {
+        None => explicit_line_count(value),
+        Some(width) => {
+            wrapped_line_count(&shape_lines(wrap_text(value), black(), Some(width), font_size, font, window))
+        }
+    };
+    lines.clamp(1, Metrics::MAX_WRAP_LINES)
+}
+
 /// Lays out `text` in lines, keeping its line breaks and, with a `width`, wrapping at it.
 fn shape_lines(
     text: SharedString,

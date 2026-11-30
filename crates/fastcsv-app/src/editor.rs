@@ -1466,16 +1466,17 @@ impl CsvEditor {
             return None;
         }
         // Header names stay on one line; cells take as many as they have, wrapping in a wrapped column.
-        let (wrap, max_lines) = match target {
+        // `render_cell_editor` sizes the box to the lines.
+        let wrap = match target {
             EditTarget::Header(_) if value.contains(['\n', '\r']) => {
                 self.set_message(tr!("msg.multiline_unsupported"), cx);
                 return None;
             }
-            EditTarget::Header(_) => (false, 1),
-            EditTarget::Cell(pos) => (self.text_wrap(pos.col) == TextWrap::Wrap, Metrics::MAX_WRAP_LINES),
+            EditTarget::Header(_) => false,
+            EditTarget::Cell(pos) => self.text_wrap(pos.col) == TextWrap::Wrap,
         };
         let input = cx.new(|cx| {
-            let mut state = TextareaState::new(window, cx).soft_wrap(wrap).auto_grow(1, max_lines);
+            let mut state = TextareaState::new(window, cx).soft_wrap(wrap);
             let last_line = value.matches('\n').count() as u32;
             state.set_value(value, window, cx);
             if select_all {
@@ -2244,12 +2245,12 @@ impl CsvEditor {
         let left = gutter + self.col_x.get(col).copied().unwrap_or(0.) - self.scroll_x;
         let col_width = self.col_width(col);
         let wraps = matches!(edit.target, EditTarget::Cell(_)) && self.text_wrap(col) == TextWrap::Wrap;
+        let value = input.read(cx).value();
+        let font = palette::text_font(window, cx);
         let width = if wraps {
             // A wrapped column's editor keeps the column's width and wraps the way the cell does.
             col_width
         } else {
-            let value = input.read(cx).value();
-            let font = palette::text_font(window, cx);
             let text_width = value
                 .split('\n')
                 .filter(|line| !line.is_empty())
@@ -2269,6 +2270,16 @@ impl CsvEditor {
             let max_width = (gutter + self.body_size.width - left).max(col_width);
             (text_width + 2. * s.pad + 12. * s.zoom).max(col_width).min(max_width)
         };
+        // Sized from the text on every render, so the box fits from the first frame and follows each line
+        // break as it is typed; beyond the line cap the text scrolls inside it.
+        let lines = match edit.target {
+            EditTarget::Header(_) => 1,
+            EditTarget::Cell(_) => {
+                let wrap_width = wraps.then(|| px(col_width - 2. * s.pad));
+                grid::cell_line_count(&value, wrap_width, px(s.font_size), &font, window)
+            }
+        };
+        let height = band + (lines - 1) as f32 * s.line_h;
         let band_top = ((band - s.line_h) / 2.).max(0.);
         // Outset border so inner bounds match the cell and text stays aligned.
         let border = 2.;
@@ -2286,14 +2297,14 @@ impl CsvEditor {
             .bg(palette.background)
             .shadow_md()
             .child(
-                // Grows a line at a time (`auto_grow`), so one line is exactly the band tall. The xsmall size
-                // adds no vertical padding and `XSMALL_INPUT_PX` at the sides, so the text lands where the grid
-                // draws it.
+                // One line is exactly the band tall. The xsmall size adds no vertical padding and
+                // `XSMALL_INPUT_PX` at the sides, so the text lands where the grid draws it.
                 Textarea::new(input)
                     .xsmall()
                     .appearance(false)
                     .bordered(false)
                     .w_full()
+                    .h(px(height))
                     .pl(px((s.pad - XSMALL_INPUT_PX).max(0.)))
                     .pr(px((s.pad - XSMALL_INPUT_PX).max(0.)))
                     .pt(px(band_top))
