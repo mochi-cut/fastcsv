@@ -142,7 +142,10 @@ Not all shortcuts are viewable inside the app yet, so they are listed here.
 | Commit and move down / up | `Enter` / `Shift+Enter` |
 | Commit and move right / left | `Tab` / `Shift+Tab` |
 | Cancel editing | `Esc` |
-| Insert line break (in cell preview bar) | `Alt+Enter` |
+| Insert line break | `Alt+Enter` |
+| Edit cell in the cell preview bar | `Shift+F2` |
+| Insert line break (in cell preview bar) | `Shift+Enter` / `Alt+Enter` |
+| Commit and return to the grid (in cell preview bar) | `Enter` / `Esc` |
 | Clear cell contents | `Delete` |
 | Clear and start editing | `Backspace` |
 | Undo | `Ctrl+Z` |

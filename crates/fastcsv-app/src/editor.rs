@@ -97,7 +97,7 @@ struct CellEdit {
 /// Where an edit happens: on the cell itself, or in the cell preview bar above the grid (like a
 /// spreadsheet formula bar), which also takes multi-line values.
 enum EditInput {
-    Cell(Entity<InputState>),
+    Cell(Entity<TextareaState>),
     Preview(Entity<TextareaState>),
 }
 
@@ -960,7 +960,10 @@ impl CsvEditor {
             let mut widest = measure(&self.column_label(col), self.doc.has_header(), window);
             for &r in &sample {
                 let value = self.doc.cell(r, col);
-                widest = widest.max(measure(&value, false, window));
+                // Each line of a multi-line value shows on its own line, so the widest line sets the width.
+                for line in value.split(['\n', '\r']) {
+                    widest = widest.max(measure(line, false, window));
+                }
             }
             let width = (widest + 2. * Metrics::CELL_PAD + 4.).clamp(Metrics::MIN_COL, AUTOFIT_MAX);
             let id = self.doc.col_id(col);
@@ -1205,7 +1208,7 @@ impl CsvEditor {
         initial: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<Entity<InputState>> {
+    ) -> Option<Entity<TextareaState>> {
         if self.doc.row_count() == 0 || self.doc.col_count() == 0 {
             return None;
         }
@@ -1213,12 +1216,6 @@ impl CsvEditor {
         let select_all = initial.is_none();
         let value = initial.unwrap_or_else(|| self.doc.cell(pos.row, pos.col).into_owned());
         self.reveal(pos);
-        if value.contains(['\n', '\r']) || self.text_wrap(pos.col) == TextWrap::Wrap {
-            // The one-line cell editor cannot hold line breaks or show wrapped text; edit these in the
-            // preview bar instead.
-            self.begin_preview_edit(pos, value, window, cx);
-            return None;
-        }
         self.begin_edit(EditTarget::Cell(pos), value, select_all, window, cx)
     }
 
@@ -1277,6 +1274,14 @@ impl CsvEditor {
         let value = self.doc.cell(pos.row, pos.col).into_owned();
         self.reveal(pos);
         self.begin_preview_edit(pos, value, window, cx);
+    }
+
+    /// Alt+Enter in the cell editor breaks the line at the caret (replacing any selection), as in a
+    /// spreadsheet cell; header names stay on one line.
+    fn break_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(CellEdit { target: EditTarget::Cell(_), input: EditInput::Cell(input), .. }) = &self.editing {
+            input.update(cx, |state, cx| state.replace_text_in_range(None, "\n", window, cx));
+        }
     }
 
     fn begin_preview_edit(&mut self, pos: CellPos, value: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -1456,20 +1461,27 @@ impl CsvEditor {
         select_all: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<Entity<InputState>> {
+    ) -> Option<Entity<TextareaState>> {
         if self.editing.is_some() {
             return None;
         }
-        if value.contains(['\n', '\r']) {
-            // Multi-line cells are routed to the preview bar by `start_edit`; this guards header names.
-            self.set_message(tr!("msg.multiline_unsupported"), cx);
-            return None;
-        }
+        // Header names stay on one line; cells take as many as they have, wrapping in a wrapped column.
+        let (wrap, max_lines) = match target {
+            EditTarget::Header(_) if value.contains(['\n', '\r']) => {
+                self.set_message(tr!("msg.multiline_unsupported"), cx);
+                return None;
+            }
+            EditTarget::Header(_) => (false, 1),
+            EditTarget::Cell(pos) => (self.text_wrap(pos.col) == TextWrap::Wrap, Metrics::MAX_WRAP_LINES),
+        };
         let input = cx.new(|cx| {
-            let mut state = InputState::new(window, cx);
+            let mut state = TextareaState::new(window, cx).soft_wrap(wrap).auto_grow(1, max_lines);
+            let last_line = value.matches('\n').count() as u32;
             state.set_value(value, window, cx);
             if select_all {
                 state.select_all(window, cx);
+            } else {
+                state.set_cursor_position(Position::new(last_line, u32::MAX), window, cx);
             }
             state
         });
@@ -1479,7 +1491,7 @@ impl CsvEditor {
                 ed.editing.as_ref().is_some_and(|e| matches!(&e.input, EditInput::Cell(i) if *i == input))
             }
         };
-        self.focus_input(&input, editing_this, window, cx);
+        self.focus_textarea(&input, editing_this, window, cx);
         let subscription = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| match event {
             // Commit on in-window blur only; keep editing when switching apps.
             InputEvent::Blur if window.is_window_active() => this.commit_edit(None, window, cx),
@@ -1967,6 +1979,7 @@ impl CsvEditor {
             .on_action(cx.listener(|this, _: &EditCell, window, cx| {
                 this.start_edit(None, window, cx);
             }))
+            .on_action(cx.listener(|this, _: &EditInPreview, window, cx| this.edit_in_preview(window, cx)))
             .on_action(cx.listener(|this, _: &ClearAndEdit, window, cx| {
                 this.start_edit(Some(String::new()), window, cx);
             }))
@@ -2006,6 +2019,8 @@ impl CsvEditor {
             .on_action(cx.listener(|this, _: &CommitUp, window, cx| this.commit_edit(Some((-1, 0)), window, cx)))
             .on_action(cx.listener(|this, _: &CommitRight, window, cx| this.commit_edit(Some((0, 1)), window, cx)))
             .on_action(cx.listener(|this, _: &CommitLeft, window, cx| this.commit_edit(Some((0, -1)), window, cx)))
+            .on_action(cx.listener(|this, _: &CommitEdit, window, cx| this.commit_edit(None, window, cx)))
+            .on_action(cx.listener(|this, _: &BreakLine, window, cx| this.break_line(window, cx)))
             .on_action(cx.listener(|this, _: &CancelEdit, window, cx| this.cancel_edit(window, cx)))
     }
 
@@ -2218,30 +2233,43 @@ impl CsvEditor {
         let EditInput::Cell(input) = &edit.input else { return None };
         let s = self.scale;
         let gutter = s.gutter_width(&self.doc);
-        let (col, top, height) = match edit.target {
+        // The first line sits in the cell's top band (`row_h`, or the header's height) where the grid draws
+        // it; each further line adds `line_h`, growing the box over the rows below.
+        let (col, top, band) = match edit.target {
             EditTarget::Cell(pos) => {
-                // In a taller (wrapped) row the one-line editor covers the top band, where the text sits.
                 (pos.col, (s.header_h as f64 + self.row_y(pos.row) - self.scroll_y) as f32, s.row_h)
             }
             EditTarget::Header(col) => (col, 0., s.header_h),
         };
         let left = gutter + self.col_x.get(col).copied().unwrap_or(0.) - self.scroll_x;
-        let value = input.read(cx).value();
-        let text_width = if value.is_empty() {
-            0.
+        let col_width = self.col_width(col);
+        let wraps = matches!(edit.target, EditTarget::Cell(_)) && self.text_wrap(col) == TextWrap::Wrap;
+        let width = if wraps {
+            // A wrapped column's editor keeps the column's width and wraps the way the cell does.
+            col_width
         } else {
-            let run = TextRun {
-                len: value.len(),
-                font: palette::text_font(window, cx),
-                color: palette.foreground,
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            };
-            f32::from(window.text_system().shape_line(value.clone(), px(s.font_size), &[run], None).width)
+            let value = input.read(cx).value();
+            let font = palette::text_font(window, cx);
+            let text_width = value
+                .split('\n')
+                .filter(|line| !line.is_empty())
+                .map(|line| {
+                    let run = TextRun {
+                        len: line.len(),
+                        font: font.clone(),
+                        color: palette.foreground,
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    };
+                    let line = SharedString::from(line.to_string());
+                    f32::from(window.text_system().shape_line(line, px(s.font_size), &[run], None).width)
+                })
+                .fold(0., f32::max);
+            let max_width = (gutter + self.body_size.width - left).max(col_width);
+            (text_width + 2. * s.pad + 12. * s.zoom).max(col_width).min(max_width)
         };
-        let max_width = (gutter + self.body_size.width - left).max(self.col_width(col));
-        let width = (text_width + 2. * s.pad + 12. * s.zoom).max(self.col_width(col)).min(max_width);
+        let band_top = ((band - s.line_h) / 2.).max(0.);
         // Outset border so inner bounds match the cell and text stays aligned.
         let border = 2.;
         let editor = div()
@@ -2253,21 +2281,25 @@ impl CsvEditor {
             .left(px(left))
             .top(px(top))
             .w(px(width + 2. * border))
-            .h(px(height + 2. * border))
             .border(px(border))
             .border_color(palette.active_cell)
             .bg(palette.background)
             .shadow_md()
             .child(
-                Input::new(input)
+                // Grows a line at a time (`auto_grow`), so one line is exactly the band tall. The xsmall size
+                // adds no vertical padding and `XSMALL_INPUT_PX` at the sides, so the text lands where the grid
+                // draws it.
+                Textarea::new(input)
+                    .xsmall()
                     .appearance(false)
                     .bordered(false)
-                    .size_full()
-                    .pl(px(s.pad))
-                    .pr(px(s.pad))
-                    .py_0()
+                    .w_full()
+                    .pl(px((s.pad - XSMALL_INPUT_PX).max(0.)))
+                    .pr(px((s.pad - XSMALL_INPUT_PX).max(0.)))
+                    .pt(px(band_top))
+                    .pb(px((band - s.line_h - band_top).max(0.)))
                     .text_size(px(s.font_size))
-                    .line_height(px(height)),
+                    .line_height(px(s.line_h)),
             );
         // Clip to the grid pane grown by the border width, so the outset border stays whole and overlaps
         // the bar above when editing the header row, which sits on the pane's top edge.
@@ -2481,8 +2513,13 @@ impl EntityInputHandler for CsvEditor {
     }
 }
 
+/// Rough width of `s` in narrow characters, counting a wide (CJK) one as two. Line breaks show as lines,
+/// so a multi-line value is as wide as its widest line.
 fn display_width(s: &str) -> usize {
-    s.chars().take(200).map(|c| if c.len_utf8() >= 3 { 2 } else { 1 }).sum()
+    s.split(['\n', '\r'])
+        .map(|line| line.chars().take(200).map(|c| if c.len_utf8() >= 3 { 2 } else { 1 }).sum())
+        .max()
+        .unwrap_or(0)
 }
 
 pub fn parse_number(s: &str) -> Option<f64> {

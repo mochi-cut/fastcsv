@@ -31,7 +31,7 @@ impl Metrics {
     /// Characters of a wrapped cell that are laid out; more than `MAX_WRAP_LINES` lines can show anyway.
     const MAX_WRAP_CHARS: usize = 4000;
     /// Lines a wrapped row grows to at most.
-    const MAX_WRAP_LINES: usize = 20;
+    pub const MAX_WRAP_LINES: usize = 20;
     const MIN_THUMB: f32 = 24.;
     /// Gap between a scrollbar thumb and every edge of its track.
     const THUMB_INSET: f32 = 2.;
@@ -331,6 +331,13 @@ struct WrapPaint {
     clip: Bounds<Pixels>,
 }
 
+/// A cell's text laid out on one line, or on several (line breaks, or a wrapped column).
+#[expect(clippy::large_enum_variant, reason = "a short-lived local; boxing would allocate for every cell each frame")]
+enum CellText {
+    Line(ShapedLine),
+    Lines(Vec<WrappedLine>),
+}
+
 pub struct GridPrepaint {
     geo: Geometry,
     scale: Scale,
@@ -407,11 +414,21 @@ fn wrap_text(value: &str) -> SharedString {
     out.into()
 }
 
-/// Lays out `text` in lines no wider than `width`, keeping its line breaks.
-fn shape_wrapped(
+/// Whether `value` holds a line break, so it shows on several lines.
+fn has_line_break(value: &str) -> bool {
+    value.contains(['\n', '\r'])
+}
+
+/// Lines `value` shows on when only its own line breaks split it (no wrapping at the column width).
+fn explicit_line_count(value: &str) -> usize {
+    wrap_text(value).split('\n').count()
+}
+
+/// Lays out `text` in lines, keeping its line breaks and, with a `width`, wrapping at it.
+fn shape_lines(
     text: SharedString,
     color: Hsla,
-    width: Pixels,
+    width: Option<Pixels>,
     font_size: Pixels,
     font: &Font,
     window: &mut Window,
@@ -426,7 +443,7 @@ fn shape_wrapped(
     };
     window
         .text_system()
-        .shape_text(text, font_size, &[run], Some(width.max(px(1.))), Some(Metrics::MAX_WRAP_LINES))
+        .shape_text(text, font_size, &[run], width.map(|w| w.max(px(1.))), Some(Metrics::MAX_WRAP_LINES))
         .map(|lines| lines.into_iter().collect())
         .unwrap_or_default()
 }
@@ -442,33 +459,52 @@ fn wrapped_row_extra(lines: usize, line_h: f32) -> f64 {
 }
 
 /// Measures the rows from the first one in view until the view is full, so the frame's geometry uses
-/// their real heights. Only wrapped columns make a row taller; unmeasured rows count as one line.
+/// their real heights. Line breaks in a cell, and wrapping in a wrapped column, make a row taller;
+/// unmeasured rows count as one line.
 fn measure_rows(ed: &mut CsvEditor, font: &Font, window: &mut Window) {
     let cols = ed.document().col_count();
-    let wrap_cols: Vec<usize> = if ed.has_wrap_columns() {
-        (0..cols).filter(|&c| ed.text_wrap(c) == TextWrap::Wrap).collect()
+    let wraps: Vec<TextWrap> = if ed.has_wrap_columns() {
+        (0..cols).map(|c| ed.text_wrap(c)).collect()
     } else {
-        Vec::new()
+        vec![TextWrap::default(); cols]
     };
-    if wrap_cols.is_empty() {
-        ed.invalidate_row_heights();
-        return;
-    }
     let scale = ed.scale;
     let font_size = px(scale.font_size);
-    let widths: Vec<Pixels> = wrap_cols.iter().map(|&c| px(ed.col_width(c) - 2. * scale.pad)).collect();
     let rows = ed.document().row_count();
     let bottom = ed.scroll_y + ed.body_size.height as f64;
     let mut row = ed.row_at_y(ed.scroll_y);
     let mut y = ed.row_y(row);
     while row < rows && y < bottom {
         let mut lines = 1;
-        for (&col, &width) in wrap_cols.iter().zip(&widths) {
-            let value = ed.document().cell(row, col);
-            if value.is_empty() || parse_number(&value).is_some() {
-                continue;
+        // Wrapped columns are laid out at the column width; elsewhere only line breaks count, and a row
+        // without any skips its cells.
+        let (wrapped, breaking): (Vec<(usize, String)>, Vec<String>) = {
+            let r = ed.document().row(row);
+            let has_breaks = r.may_have_line_break();
+            let mut wrapped = Vec::new();
+            let mut breaking = Vec::new();
+            for (col, &wrap) in wraps.iter().enumerate() {
+                if wrap != TextWrap::Wrap && !has_breaks {
+                    continue;
+                }
+                let value = r.cell(col);
+                if value.is_empty() || parse_number(&value).is_some() {
+                    continue;
+                }
+                if wrap == TextWrap::Wrap {
+                    wrapped.push((col, value.into_owned()));
+                } else if has_line_break(&value) {
+                    breaking.push(value.into_owned());
+                }
             }
-            let shaped = shape_wrapped(wrap_text(&value), black(), width, font_size, font, window);
+            (wrapped, breaking)
+        };
+        for value in &breaking {
+            lines = lines.max(explicit_line_count(value));
+        }
+        for (col, value) in &wrapped {
+            let width = px(ed.col_width(*col) - 2. * scale.pad);
+            let shaped = shape_lines(wrap_text(value), black(), Some(width), font_size, font, window);
             lines = lines.max(wrapped_line_count(&shaped));
         }
         let extra = wrapped_row_extra(lines, scale.line_h);
@@ -612,29 +648,19 @@ impl Element for GridElement {
                 }
                 let numeric = parse_number(&values[i]).is_some();
                 let color = if is_web_url(&values[i]) { palette.link_foreground } else { palette.foreground };
-                if wraps[i] == TextWrap::Wrap && !numeric {
-                    let lines = shape_wrapped(
-                        wrap_text(&values[i]),
-                        color,
-                        cell.size.width - pad * 2.,
-                        font_size,
-                        &font,
-                        window,
-                    );
-                    wrapped.push(WrapPaint {
-                        lines,
-                        // The first line sits where a one-line cell's text does, centered in the `row_h` band.
-                        origin: point(cell.left() + pad, cell.top() + (row_h - line_h) / 2.),
-                        clip: Bounds::from_corners(
-                            point(cell.left() + px(1.), cell.top()),
-                            point(cell.right() - px(1.), cell.bottom()),
-                        ),
-                    });
-                    continue;
-                }
-                let line = shape(display_text(&values[i]), color, false, window);
+                // Line breaks show as lines in every mode; only Wrap also breaks lines at the column width.
+                let text = if !numeric && (wraps[i] == TextWrap::Wrap || has_line_break(&values[i])) {
+                    let width = (wraps[i] == TextWrap::Wrap).then(|| cell.size.width - pad * 2.);
+                    CellText::Lines(shape_lines(wrap_text(&values[i]), color, width, font_size, &font, window))
+                } else {
+                    CellText::Line(shape(display_text(&values[i]), color, false, window))
+                };
+                let text_width = match &text {
+                    CellText::Line(line) => line.width,
+                    CellText::Lines(lines) => lines.iter().fold(px(0.), |widest, line| widest.max(line.width())),
+                };
                 let mut clip_right = cell.right() - px(1.);
-                if wraps[i] == TextWrap::Overflow && !numeric && line.width > cell.size.width - pad * 2. {
+                if wraps[i] == TextWrap::Overflow && !numeric && text_width > cell.size.width - pad * 2. {
                     let mut j = i + 1;
                     while j < ncols
                         && values[j].is_empty()
@@ -642,7 +668,7 @@ impl Element for GridElement {
                     {
                         j += 1;
                     }
-                    let text_end = cell.left() + pad + line.width;
+                    let text_end = cell.left() + pad + text_width;
                     let limit = if j < ncols { geo.col_left(col_range.start + j) - px(1.) } else { geo.body.right() };
                     clip_right = limit.min(text_end + pad).max(clip_right);
                     let mut m = i;
@@ -651,15 +677,20 @@ impl Element for GridElement {
                         m += 1;
                     }
                 }
-                let x = if numeric { cell.right() - pad - line.width } else { cell.left() + pad };
-                cells.push(TextPaint {
-                    origin: point(x.max(cell.left() + pad), cell.top()),
-                    clip: Bounds::from_corners(
-                        point(cell.left() + px(1.), cell.top()),
-                        point(clip_right, cell.bottom()),
-                    ),
-                    line,
-                });
+                let clip =
+                    Bounds::from_corners(point(cell.left() + px(1.), cell.top()), point(clip_right, cell.bottom()));
+                match text {
+                    CellText::Line(line) => {
+                        let x = if numeric { cell.right() - pad - line.width } else { cell.left() + pad };
+                        cells.push(TextPaint { origin: point(x.max(cell.left() + pad), cell.top()), clip, line });
+                    }
+                    CellText::Lines(lines) => wrapped.push(WrapPaint {
+                        lines,
+                        // The first line sits where a one-line cell's text does, centered in the `row_h` band.
+                        origin: point(cell.left() + pad, cell.top() + (row_h - line_h) / 2.),
+                        clip,
+                    }),
+                }
             }
             let (top, bottom) = (geo.row_top(r), geo.row_top(r + 1));
             for (i, c) in col_range.clone().enumerate() {
@@ -1383,8 +1414,8 @@ mod tests {
     use gpui_kit::{Bounds, point, px, size};
 
     use super::{
-        Geometry, Hit, Metrics, Scale, column_letter, display_text, drag_marker_start, is_web_url, moves, wrap_text,
-        wrapped_row_extra,
+        Geometry, Hit, Metrics, Scale, column_letter, display_text, drag_marker_start, explicit_line_count,
+        has_line_break, is_web_url, moves, wrap_text, wrapped_row_extra,
     };
     use crate::row_heights::RowHeights;
 
@@ -1394,6 +1425,15 @@ mod tests {
         assert_eq!(wrap_text("plain").as_ref(), "plain");
         let long = "x".repeat(Metrics::MAX_WRAP_CHARS + 10);
         assert_eq!(wrap_text(&long).chars().count(), Metrics::MAX_WRAP_CHARS + 1);
+    }
+
+    #[test]
+    fn line_breaks_count_as_lines_in_any_mode() {
+        assert!(!has_line_break("one line"));
+        assert!(has_line_break("a\rb"));
+        assert_eq!(explicit_line_count("one line"), 1);
+        assert_eq!(explicit_line_count("a\r\nb\nc"), 3);
+        assert_eq!(explicit_line_count("trailing\n"), 2);
     }
 
     #[test]

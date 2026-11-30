@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use gpui_kit::{Action, App, KeyBinding, actions, component::input};
+use gpui_kit::{Action, App, KeyBinding, NoAction, actions, component::input};
 
 use crate::file_state::TextWrap;
 
@@ -72,6 +72,8 @@ actions!(
         SelectRows,
         SelectColumns,
         EditCell,
+        /// Edits the active cell in the preview bar, where line breaks can be typed.
+        EditInPreview,
         ClearAndEdit,
         ClearCells,
         Copy,
@@ -105,7 +107,7 @@ actions!(
 
 actions!(find_bar, [ToggleCaseSensitive, ToggleWholeCell, ToggleRegex, ReplaceNext, ReplaceAll, ConfirmGoToLine]);
 
-actions!(cell_editor, [CommitDown, CommitUp, CommitRight, CommitLeft, CancelEdit]);
+actions!(cell_editor, [CommitDown, CommitUp, CommitRight, CommitLeft, CommitEdit, CancelEdit, BreakLine]);
 
 pub fn bind_keys(cx: &mut App) {
     let ws = Some(WORKSPACE);
@@ -175,6 +177,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-space", SelectColumns, grid),
         KeyBinding::new("escape", CloseBar, grid),
         KeyBinding::new("f2", EditCell, grid),
+        KeyBinding::new("shift-f2", EditInPreview, grid),
         KeyBinding::new("delete", ClearCells, grid),
         KeyBinding::new("backspace", ClearAndEdit, grid),
         KeyBinding::new("ctrl-c", Copy, grid),
@@ -202,12 +205,15 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("tab", CommitRight, cell_input),
         KeyBinding::new("shift-tab", CommitLeft, cell_input),
         KeyBinding::new("escape", CancelEdit, cell_input),
-        // The preview bar's edit box commits like the cell editor; Alt+Enter inserts a line break, as in Excel.
-        KeyBinding::new("enter", CommitDown, preview_input),
-        KeyBinding::new("shift-enter", CommitUp, preview_input),
-        KeyBinding::new("tab", CommitRight, preview_input),
-        KeyBinding::new("shift-tab", CommitLeft, preview_input),
-        KeyBinding::new("escape", CancelEdit, preview_input),
+        // Alt+Enter breaks the line in a cell, as in a spreadsheet (not in a header name).
+        KeyBinding::new("alt-enter", BreakLine, cell_input),
+        // The preview bar's edit box: Enter or Esc commits and returns to the grid, Shift+Enter or Alt+Enter
+        // breaks the line, and the cell editor's Tab moves do nothing here.
+        KeyBinding::new("enter", CommitEdit, preview_input),
+        KeyBinding::new("escape", CommitEdit, preview_input),
+        KeyBinding::new("tab", NoAction, preview_input),
+        KeyBinding::new("shift-tab", NoAction, preview_input),
+        KeyBinding::new("shift-enter", input::Enter { secondary: false, shift: false }, preview_input),
         KeyBinding::new("alt-enter", input::Enter { secondary: false, shift: false }, preview_input),
         KeyBinding::new("enter", FindNext, find_query),
         KeyBinding::new("shift-enter", FindPrev, find_query),

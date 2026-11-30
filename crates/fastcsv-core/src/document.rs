@@ -785,6 +785,13 @@ impl<'a> RowRef<'a> {
         self.spans.len()
     }
 
+    /// Whether some cell may hold a line break: the source row has one inside a quoted field, or an
+    /// edited value does. A quick check to skip rows before looking at their cells.
+    pub fn may_have_line_break(&self) -> bool {
+        memchr::memchr2(b'\n', b'\r', self.body).is_some()
+            || self.edits.is_some_and(|edits| edits.iter().any(|(_, v)| v.contains(['\n', '\r'])))
+    }
+
     /// Returns `true` if the cell has an active edit overlay relative to the opened source.
     pub fn is_edited(&self, col: usize) -> bool {
         self.edit_value(self.snap.cols[col]).is_some()

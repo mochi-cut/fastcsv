@@ -144,7 +144,10 @@ fastcsv --version                     # バージョンを表示（-v でも可�
 | 編集を確定して下 / 上へ移動 | `Enter` / `Shift+Enter` |
 | 編集を確定して右 / 左へ移動 | `Tab` / `Shift+Tab` |
 | 編集をキャンセル | `Esc` |
-| セル内で改行（セル内容バー編集中） | `Alt+Enter` |
+| セル内で改行 | `Alt+Enter` |
+| セル内容バーでセルを編集 | `Shift+F2` |
+| セル内で改行（セル内容バー編集中） | `Shift+Enter` / `Alt+Enter` |
+| 編集を確定してグリッドに戻る（セル内容バー編集中） | `Enter` / `Esc` |
 | セルの内容を消去 | `Delete` |
 | 消去して編集開始 | `Backspace` |
 | 元に戻す | `Ctrl+Z` |
